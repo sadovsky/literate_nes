@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{title}}</title>
+<meta name="claude:search" content="A literate program: a complete NES (Nintendo Entertainment System) emulator written as a readable book. Chapters explain the 6502 processor, the picture chip, sprites, scrolling, sound and cartridge boards, with every code block shown in reading order. The same code runs in a console panel on the page, where you can load a .nes ROM file and play with the keyboard. Looks like a technical manual with diagrams and numbered code sections.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=IBM+Plex+Mono:ital,wght@0,400;0,500;1,400&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet">
+<style>
+/* Plan: a service manual. Cool paper, ink, one signal red borrowed from the controller's buttons, one blue for structure.
+   Layout: a reading column of prose with wider code, and the running console pinned beside it on wide screens. */
+:root {
+  --paper: #f3f4f1; --ink: #1c222b; --muted: #5b6471; --rule: #d0d5cf; --panel: #e7e9e4; --accent: #bf2c27; --blue: #2b5a99;
+  --display: "Barlow Condensed", "Arial Narrow", sans-serif;
+  --body: "Source Serif 4", Georgia, serif;
+  --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) { --paper: #15181d; --ink: #dde2e8; --muted: #98a2ae; --rule: #2e353f; --panel: #1e232a; --accent: #ff7466; --blue: #84b4f0; color-scheme: dark; }
+}
+:root[data-theme="dark"] { --paper: #15181d; --ink: #dde2e8; --muted: #98a2ae; --rule: #2e353f; --panel: #1e232a; --accent: #ff7466; --blue: #84b4f0; color-scheme: dark; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 1rem; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 400 1.125rem/1.6 var(--body); -webkit-text-size-adjust: 100%; }
+a { color: inherit; text-decoration-color: var(--accent); text-underline-offset: 0.18em; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0 3rem; max-width: 78rem; margin: 0 auto; padding: 2.5rem 1.25rem 6rem; }
+.book { min-width: 0; max-width: 52rem; }
+.book > header, .chapter > p, .chapter > ul, .chapter > ol, .chapter > h2, .chapter > h3, .chapter > .eyebrow, nav.contents { max-width: 38rem; }
+
+/* cover */
+.cover-mark { font: 600 0.95rem/1 var(--display); letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent); }
+h1 { font: 600 clamp(3rem, 9vw, 5.25rem)/0.92 var(--display); letter-spacing: -0.01em; text-transform: uppercase; margin: 0.6rem 0 0.9rem; text-wrap: balance; }
+.subtitle { font-style: italic; font-size: 1.3rem; margin: 0 0 0.6rem; }
+.stats { font: 400 0.8rem/1.4 var(--mono); color: var(--muted); margin: 0; }
+
+nav.contents { margin: 2.5rem 0 0; border-top: 2px solid var(--ink); padding-top: 0.9rem; }
+nav.contents h2 { font: 600 0.95rem/1 var(--display); letter-spacing: 0.14em; text-transform: uppercase; margin: 0 0 0.6rem; }
+nav.contents ol { list-style: none; margin: 0; padding: 0; columns: 2; column-gap: 2rem; font-size: 1rem; line-height: 1.35; }
+nav.contents li { break-inside: avoid; padding: 0.22rem 0; }
+nav.contents a { display: grid; grid-template-columns: 1.6rem 1fr; text-decoration: none; }
+nav.contents a:hover { color: var(--accent); }
+nav.contents span { font: 500 0.8rem/1.7 var(--mono); color: var(--muted); }
+
+/* console */
+.console { margin: 2rem 0 0; border: 1px solid var(--ink); border-radius: 6px; background: var(--panel); padding: 0.9rem; max-width: 34rem; display: grid; gap: 0.7rem; align-content: start; }
+.console-label { font: 600 0.85rem/1.1 var(--display); letter-spacing: 0.14em; text-transform: uppercase; display: flex; align-items: center; gap: 0.5rem; }
+.console-label::before { content: ""; width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--accent); }
+#screen { display: block; width: 100%; height: auto; aspect-ratio: 256 / 240; image-rendering: pixelated; background: #000; border-radius: 3px; cursor: pointer; }
+#screen:focus { outline: 3px solid var(--accent); outline-offset: 2px; }
+#note { font: 400 0.75rem/1.4 var(--mono); color: var(--muted); margin: 0; overflow-wrap: anywhere; }
+.controls { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.controls button, .controls label { font: 500 0.78rem/1 var(--mono); color: var(--ink); background: var(--paper); border: 1px solid var(--ink); border-radius: 4px; padding: 0.5rem 0.6rem; cursor: pointer; }
+.controls button:hover, .controls label:hover { border-color: var(--accent); color: var(--accent); }
+.controls label:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.keys { display: grid; grid-template-columns: auto 1fr; gap: 0.15rem 0.7rem; margin: 0; font: 400 0.75rem/1.5 var(--mono); color: var(--muted); }
+.keys dt { color: var(--ink); } .keys dd { margin: 0; }
+.keys-lead { font: 400 0.75rem/1.4 var(--mono); color: var(--muted); margin: 0; }
+
+@media (min-width: 70rem) {
+  .page { grid-template-columns: minmax(0, 52rem) 19rem; }
+  .console { position: sticky; top: 1.25rem; grid-column: 2; grid-row: 1; align-self: start; margin: 0; max-height: calc(100vh - 2.5rem); overflow: auto; }
+}
+
+/* chapters */
+.chapter { margin-top: 4.5rem; display: flow-root; }
+.eyebrow { display: block; font: 600 0.95rem/1 var(--display); letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent); }
+h2 { font: 600 2.6rem/1 var(--display); text-transform: uppercase; letter-spacing: 0.005em; margin: 0.35rem 0 1.2rem; padding-bottom: 0.7rem; border-bottom: 2px solid var(--ink); text-wrap: balance; }
+h3 { font: 600 1.25rem/1.25 var(--body); margin: 2.4rem 0 0.6rem; text-wrap: balance; }
+p { margin: 0 0 1rem; }
+ul, ol { margin: 0 0 1rem; padding-left: 1.3rem; }
+li { margin-bottom: 0.35rem; }
+code { font: 400 0.84em/1 var(--mono); background: var(--panel); padding: 0.1em 0.3em; border-radius: 3px; }
+a.ref { font-family: var(--mono); font-size: 0.84em; white-space: nowrap; }
+
+.chunk { position: relative; margin: 1.3rem 0 1.5rem; border-left: 3px solid var(--ink); background: var(--panel); border-radius: 0 4px 4px 0; }
+.chunk.host { border-left-color: var(--blue); }
+.chunk-no { position: absolute; top: 0; right: 0; font: 500 0.7rem/1 var(--mono); color: var(--muted); text-decoration: none; padding: 0.45rem 0.6rem; }
+.chunk-no span { margin-left: 0.5rem; color: var(--blue); text-transform: uppercase; letter-spacing: 0.08em; }
+.chunk-no:hover { color: var(--accent); }
+pre { margin: 0; padding: 1.5rem 1rem 0.9rem; overflow-x: auto; font: 400 0.8rem/1.55 var(--mono); tab-size: 2; }
+pre code { font: inherit; background: none; padding: 0; }
+pre.plain { background: none; border: 1px dashed var(--rule); border-radius: 4px; padding: 0.8rem 1rem; margin: 1.2rem 0; color: var(--muted); }
+.c { color: var(--muted); font-style: italic; } .k { color: var(--blue); } .n { color: var(--accent); } .s { color: var(--muted); }
+
+.table { overflow-x: auto; margin: 1.2rem 0 1.4rem; max-width: 44rem; }
+table { border-collapse: collapse; width: 100%; font-size: 0.98rem; line-height: 1.4; font-variant-numeric: tabular-nums; }
+th { text-align: left; font: 600 0.82rem/1.2 var(--display); letter-spacing: 0.12em; text-transform: uppercase; border-bottom: 2px solid var(--ink); padding: 0.4rem 0.8rem 0.4rem 0; }
+td { border-bottom: 1px solid var(--rule); padding: 0.45rem 0.8rem 0.45rem 0; vertical-align: top; }
+td:first-child { white-space: nowrap; }
+
+figure { margin: 1.8rem 0; max-width: 44rem; }
+figure svg { display: block; width: 100%; height: auto; min-width: 30rem; }
+figure { overflow-x: auto; }
+figcaption { font-size: 0.92rem; font-style: italic; color: var(--muted); margin-top: 0.5rem; max-width: 38rem; }
+.d-box { fill: var(--paper); stroke: var(--ink); stroke-width: 1.2; }
+.d-cart { fill: var(--panel); stroke: var(--ink); stroke-width: 1.2; }
+.d-strong { fill: color-mix(in srgb, var(--blue) 20%, var(--paper)); }
+.d-line { stroke: var(--ink); stroke-width: 1.2; fill: none; }
+.d-accent { fill: var(--accent); } .d-accent-line { stroke: var(--accent); stroke-width: 2; }
+.d-text { fill: var(--ink); font: 500 13px var(--mono); }
+.d-small { fill: var(--muted); font: 400 11px var(--mono); }
+.d-label { fill: var(--muted); font: 600 12px var(--display); letter-spacing: 0.14em; }
+
+@media (max-width: 34rem) { body { font-size: 1.05rem; } nav.contents ol { columns: 1; } h2 { font-size: 2.1rem; } }
+@media print {
+  .controls, .keys, .keys-lead, #note { display: none; }
+  .page { display: block; padding: 0; } .console { max-width: 16rem; break-inside: avoid; }
+  .chunk, figure, table { break-inside: avoid; } pre { white-space: pre-wrap; font-size: 0.68rem; }
+  .chapter { break-before: page; margin-top: 0; }
+}
+</style>
+</head>
+<body>
+<div class="page">
+  <aside class="console" aria-label="The emulator described by this book">
+    <div class="console-label">Running from the code on this page</div>
+    <canvas id="screen" width="256" height="240" tabindex="0" aria-label="NES screen. Click, then use the arrow keys, X, Z, Enter and Shift."></canvas>
+    <p id="note">Playing the cartridge built in the appendix</p>
+    <div class="controls">
+      <label for="rom">Insert cartridge<input class="sr" id="rom" type="file" accept=".nes"></label>
+      <button type="button" id="reset">Reset</button>
+      <button type="button" id="pause">Pause</button>
+      <button type="button" id="sound">Sound on</button>
+    </div>
+    <p class="keys-lead">Click the screen first. A .nes file can also be dropped on it.</p>
+    <dl class="keys">
+      <dt>Arrows</dt><dd>direction pad</dd>
+      <dt>X · Z</dt><dd>A · B</dd>
+      <dt>Enter · Shift</dt><dd>Start · Select</dd>
+    </dl>
+  </aside>
+
+  <main class="book">
+    <header>
+      <div class="cover-mark">A literate program</div>
+      <h1>{{title}}</h1>
+      <p class="subtitle">{{subtitle}}</p>
+      <p class="stats">{{stats}}</p>
+      <nav class="contents" aria-label="Contents">
+        <h2>Contents</h2>
+        <ol>{{contents}}</ol>
+      </nav>
+    </header>
+{{body}}
+  </main>
+</div>
+<script>
+{{script}}
+</script>
+</body>
+</html>

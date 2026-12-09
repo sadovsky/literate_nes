@@ -1,0 +1,1933 @@
+# The Literate NES
+
+*A Nintendo Entertainment System, written to be read.*
+
+## How to read this book
+
+This book is a program. Every grey block of code you are about to read is part of a working NES emulator, and there is no other code hidden anywhere. Read the blocks from the first page to the last and you have read the whole machine.
+
+The page you are looking at was produced from one text file. A short script walks through that file twice. Once it keeps the prose and the code together and makes this book. Once it throws the prose away, glues the code blocks end to end in the order they appear, and makes the emulator that is running in the console beside (or above) this text. Donald Knuth called the two walks *weave* and *tangle*, and called the idea literate programming: write for a person first, and let the computer pick out its part.
+
+Each block has a number in the margin, like §12, so one part of the book can point at another.
+
+The emulator is written in JavaScript so the book can run itself in your browser. You do not need to know JavaScript well. You need to know what a function, an array and an `if` are. Numbers that start with `0x` are hexadecimal; the prose writes the same numbers the way NES programmers do, with a dollar sign, so `0x2002` in code is `$2002` in a sentence.
+
+Three promises about scope, so you know what you are holding:
+
+- It runs real games. The parts of the machine that games depend on are all here: the processor, the picture chip, sprites, scrolling, the controller, four of the five sound channels, and the five most common kinds of cartridge.
+- It prefers clarity to precision. The real picture chip does a little work every 186 billionths of a second. This one draws a whole line of the picture at a time. Most games cannot tell. The last chapter lists the ones that can.
+- It is small. The whole machine is about a thousand lines.
+
+## The machine in one picture
+
+An NES is five things wired together.
+
+<figure>
+<svg viewBox="0 0 680 250" role="img" aria-label="Block diagram of the NES: a cartridge holding program and pictures, a processor with 2K of memory, a picture chip, a sound chip, two controllers, and a television.">
+<rect class="d-cart" x="20" y="20" width="640" height="70" rx="6"/>
+<text class="d-label" x="36" y="42">CARTRIDGE</text>
+<rect class="d-box" x="150" y="34" width="170" height="42" rx="4"/><text class="d-text" x="235" y="60" text-anchor="middle">program</text>
+<rect class="d-box" x="430" y="34" width="170" height="42" rx="4"/><text class="d-text" x="515" y="60" text-anchor="middle">pictures</text>
+<line class="d-line" x1="235" y1="76" x2="235" y2="130"/><line class="d-line" x1="515" y1="76" x2="515" y2="130"/>
+<rect class="d-box d-strong" x="150" y="130" width="170" height="50" rx="4"/><text class="d-text" x="235" y="152" text-anchor="middle">processor</text><text class="d-small" x="235" y="170" text-anchor="middle">6502, 1.79 MHz</text>
+<rect class="d-box d-strong" x="430" y="130" width="170" height="50" rx="4"/><text class="d-text" x="515" y="152" text-anchor="middle">picture chip</text><text class="d-small" x="515" y="170" text-anchor="middle">256 × 240, 60 Hz</text>
+<line class="d-line" x1="320" y1="155" x2="430" y2="155"/><text class="d-small" x="375" y="147" text-anchor="middle">8 registers</text>
+<rect class="d-box" x="20" y="135" width="90" height="40" rx="4"/><text class="d-text" x="65" y="160" text-anchor="middle">2K memory</text><line class="d-line" x1="110" y1="155" x2="150" y2="155"/>
+<rect class="d-box" x="60" y="205" width="120" height="34" rx="4"/><text class="d-text" x="120" y="227" text-anchor="middle">controllers</text><line class="d-line" x1="180" y1="205" x2="205" y2="180"/>
+<rect class="d-box" x="225" y="205" width="120" height="34" rx="4"/><text class="d-text" x="285" y="227" text-anchor="middle">sound chip</text><line class="d-line" x1="270" y1="180" x2="280" y2="205"/>
+<rect class="d-box" x="455" y="205" width="120" height="34" rx="4"/><text class="d-text" x="515" y="227" text-anchor="middle">television</text><line class="d-line" x1="515" y1="180" x2="515" y2="205"/><line class="d-line" x1="345" y1="222" x2="455" y2="222"/>
+</svg>
+<figcaption>The whole console. The cartridge plugs into both chips at once: its program goes to the processor, its pictures go to the picture chip.</figcaption>
+</figure>
+
+The **processor** is a 6502, the same chip as in the Apple II and the Commodore 64. It runs the game's program one instruction at a time.
+
+The **picture chip** (Nintendo's name is the PPU) turns a table of tiles and a list of sprites into a television picture, sixty times a second. The processor cannot draw. It can only leave notes for the picture chip in eight shared mailboxes and trust it to draw what the notes describe.
+
+The **sound chip** is five simple tone generators. The **controllers** are eight buttons read one at a time.
+
+The **cartridge** is the interesting one. It is not a disk that gets loaded. It is two memory chips that become part of the computer when you push it in: one holds the program, one holds the pictures. Some cartridges carry extra circuitry to swap pieces of those memories in and out, which is how a 1990 game is fifty times bigger than a 1985 one on the same console.
+
+The book follows the picture from top to bottom: the cartridge, then the processor, then the picture chip, then everything else.
+
+## The cartridge
+
+A game arrives as a file with the extension `.nes`. The file is a photograph of the cartridge's two memory chips, with sixteen bytes on the front that describe what was photographed.
+
+| Bytes | Meaning |
+|---|---|
+| 0–3 | The letters `NES` and the byte `$1A` |
+| 4 | Size of the program, in units of 16,384 bytes |
+| 5 | Size of the pictures, in units of 8,192 bytes |
+| 6 | Low half of the board number, and four switches |
+| 7 | High half of the board number |
+| 8–15 | Usually zero |
+
+The *board number* says which kind of circuit board the game shipped on. Board 0 is plain memory chips and nothing else. Super Mario Bros. is a board 0 game. Other numbers mean other circuitry, and the chapter "Bigger cartridges" builds four of them.
+
+```js #header
+function readCartridge(file) {
+  const name = String.fromCharCode(file[0], file[1], file[2]);
+  if (name !== "NES" || file[3] !== 0x1A) throw new Error("This is not a .nes file.");
+
+  const programSize = file[4] * 16384;
+  const pictureSize = file[5] * 8192;
+  const start = 16 + (file[6] & 0x04 ? 512 : 0);     // some old files carry 512 bytes of junk first
+  const tidy = file[12] === 0 && file[13] === 0 && file[14] === 0 && file[15] === 0;
+
+  return {
+    program: file.slice(start, start + programSize),
+    pictures: pictureSize
+      ? file.slice(start + programSize, start + programSize + pictureSize)
+      : new Uint8Array(8192),                          // no picture chip on the board: it has blank memory instead
+    picturesCanChange: pictureSize === 0,
+    saveMemory: new Uint8Array(8192),
+    boardNumber: (file[6] >> 4) | (tidy ? file[7] & 0xF0 : 0),
+    mirroring: file[6] & 0x08 ? "four" : file[6] & 0x01 ? "vertical" : "horizontal",
+  };
+}
+```
+
+Two details. If byte 5 is zero the board has no picture ROM at all. It has 8K of blank memory, and the game copies its pictures there as it runs, so we hand out an empty array and note that it may be written to. And `mirroring` is a fact about how the cartridge is wired to the picture chip; it waits until the chapter on scrolling to be explained.
+
+The `tidy` test deals with a piece of history. An early ROM-copying tool wrote its author's name over bytes 7 to 15 of every file it touched. If those last bytes are not zero, byte 7 is not to be trusted.
+
+### What a cartridge can be asked
+
+The rest of the machine asks a cartridge only four questions: the processor reads or writes an address, or the picture chip reads or writes an address. We wrap the two memories in an object, called a *board*, that answers those four questions.
+
+Both memories are looked at through *windows*. The processor sees the program through four windows of 8K each, covering addresses `$8000` to `$FFFF`. The picture chip sees the pictures through eight windows of 1K each. On a simple cartridge the windows never move. On a clever one, sliding a window to show a different part of a big memory is the entire trick.
+
+```js #board
+function makeBoard(cart) {
+  const board = {
+    mirroring: cart.mirroring,
+    wantsInterrupt: false,
+    programWindow: [0, 0, 0, 0],
+    pictureWindow: [0, 0, 0, 0, 0, 0, 0, 0],
+
+    showProgram(window, bank) { this.programWindow[window] = wrap(bank, cart.program.length >> 13) << 13; },
+    showPictures(window, bank) { this.pictureWindow[window] = wrap(bank, cart.pictures.length >> 10) << 10; },
+
+    cpuRead(address) {
+      if (address >= 0x8000) return cart.program[this.programWindow[(address >> 13) & 3] + (address & 0x1FFF)];
+      if (address >= 0x6000) return cart.saveMemory[address - 0x6000];
+      return 0;
+    },
+    cpuWrite(address, value) {
+      if (address >= 0x8000) this.command(address, value);
+      else if (address >= 0x6000) cart.saveMemory[address - 0x6000] = value;
+    },
+    ppuRead(address) { return cart.pictures[this.pictureWindow[address >> 10] + (address & 0x3FF)]; },
+    ppuWrite(address, value) {
+      if (cart.picturesCanChange) cart.pictures[this.pictureWindow[address >> 10] + (address & 0x3FF)] = value;
+    },
+
+    command(address, value) {},     // a write to ROM: clever boards listen for these
+    endOfLine() {},                 // the picture chip finished a line: one board counts them
+  };
+
+  for (let window = 0; window < 4; window++) board.showProgram(window, window);
+  for (let window = 0; window < 8; window++) board.showPictures(window, window);
+
+  const wiring = boards[cart.boardNumber];
+  if (!wiring) throw new Error("This book does not build board " + cart.boardNumber + " yet.");
+  wiring(board);
+  return board;
+}
+
+function wrap(bank, count) { return ((bank % count) + count) % count; }
+```
+
+`wrap` makes bank numbers go around like a clock. That has two uses. Asking for bank −1 gives the last bank, which several boards need. And a small game is handled for free: a 16K program has only two 8K banks, so windows 0, 1, 2, 3 show banks 0, 1, 0, 1. The program appears twice, once at `$8000` and again at `$C000`, exactly as it does on the real board, where the top address wire is simply not connected.
+
+Writing to a ROM does nothing to the ROM. But the board can see the attempt, and clever boards treat it as a command. That is what `command` is for. Board 0 ignores it, so board 0 needs no wiring at all:
+
+```js
+const boards = {
+  0(board) {},
+};
+```
+
+## The address book
+
+The processor can name 65,536 different addresses, `$0000` to `$FFFF`. It has no idea what is at any of them. It puts an address on its wires, and something answers.
+
+<figure>
+<svg viewBox="0 0 680 120" role="img" aria-label="Map of the processor's address space: memory from $0000, picture chip from $2000, sound and controllers from $4000, save memory from $6000, cartridge program from $8000 to $FFFF.">
+<rect class="d-box" x="20" y="30" width="80" height="46"/><text class="d-text" x="60" y="58" text-anchor="middle">memory</text>
+<rect class="d-box d-strong" x="100" y="30" width="80" height="46"/><text class="d-text" x="140" y="52" text-anchor="middle">picture</text><text class="d-text" x="140" y="68" text-anchor="middle">chip</text>
+<rect class="d-box" x="180" y="30" width="80" height="46"/><text class="d-text" x="220" y="52" text-anchor="middle">sound,</text><text class="d-text" x="220" y="68" text-anchor="middle">pads</text>
+<rect class="d-cart" x="260" y="30" width="80" height="46"/><text class="d-text" x="300" y="52" text-anchor="middle">save</text><text class="d-text" x="300" y="68" text-anchor="middle">memory</text>
+<rect class="d-cart" x="340" y="30" width="320" height="46"/><text class="d-text" x="500" y="58" text-anchor="middle">cartridge program, four 8K windows</text>
+<line class="d-line" x1="420" y1="30" x2="420" y2="76"/><line class="d-line" x1="500" y1="30" x2="500" y2="38"/><line class="d-line" x1="500" y1="68" x2="500" y2="76"/><line class="d-line" x1="580" y1="30" x2="580" y2="76"/>
+<text class="d-small" x="20" y="96">$0000</text><text class="d-small" x="100" y="96">$2000</text><text class="d-small" x="180" y="96">$4000</text><text class="d-small" x="260" y="96">$6000</text><text class="d-small" x="340" y="96">$8000</text><text class="d-small" x="660" y="96" text-anchor="end">$FFFF</text>
+<text class="d-label" x="20" y="20">WHAT ANSWERS AT EACH ADDRESS</text>
+</svg>
+<figcaption>Half of the address space belongs to the cartridge. The console's own memory is the small box on the left.</figcaption>
+</figure>
+
+The console has 2,048 bytes of memory of its own. That is all the room a game has for the player's position, the score, every enemy, and the stack.
+
+```js
+const memory = new Uint8Array(2048);
+let board = null;
+
+function read(address) {
+  if (address < 0x2000) return memory[address & 0x07FF];
+  if (address < 0x4000) return readPictureChip(address & 7);
+  if (address === 0x4015) return readSoundStatus();
+  if (address === 0x4016) return readController(0);
+  if (address === 0x4017) return readController(1);
+  if (address < 0x4020) return 0;
+  return board.cpuRead(address);
+}
+
+function write(address, value) {
+  if (address < 0x2000) memory[address & 0x07FF] = value;
+  else if (address < 0x4000) writePictureChip(address & 7, value);
+  else if (address === 0x4014) copySprites(value);
+  else if (address === 0x4016) latchControllers(value);
+  else if (address < 0x4018) writeSoundChip(address, value);
+  else board.cpuWrite(address, value);
+}
+
+function readWord(address) { return read(address) | (read(address + 1) << 8); }
+```
+
+The `& 0x07FF` and `& 7` are not tidiness. Nintendo saved money by not decoding every address wire, so the 2K of memory answers at four different ranges and the picture chip's eight mailboxes repeat every eight addresses all the way up to `$3FFF`. A few games rely on the repeats.
+
+`readWord` fetches a two-byte number. The 6502 stores the small half first, so the byte at the lower address is the low eight bits.
+
+These two functions are the only way the processor touches anything. Every chapter after the next one adds a place for them to reach.
+
+## The processor wakes up
+
+The 6502 is a small processor even by the standards of 1975. It has three registers that hold one byte each, called A, X and Y. A, the *accumulator*, is where arithmetic happens. X and Y mostly count and index.
+
+It has two registers that hold places. The *program counter*, `pc`, is the address of the next instruction. The *stack pointer*, `sp`, marks the top of a pile of bytes kept in memory from `$0100` to `$01FF`.
+
+And it has six *flags*, single bits that remember something about the last thing that happened: whether a result was zero, whether it was negative, whether an addition carried out of the top bit.
+
+```js
+const cpu = {
+  a: 0, x: 0, y: 0,
+  pc: 0,
+  sp: 0xFD,
+  carry: false, zero: false, negative: false, overflow: false,
+  decimal: false,
+  interruptsOff: true,
+  nmiWaiting: false,
+  stolenCycles: 0,
+  clock: 0,
+};
+```
+
+The last three entries are ours, not the chip's. `nmiWaiting` is how the picture chip taps the processor on the shoulder. `stolenCycles` is time taken from the processor by other hardware. `clock` counts every cycle since power-on. All three come up later.
+
+### Waking up
+
+When you press the power button, the processor does not start at address zero. It reads the two bytes at `$FFFC` and `$FFFD`, which are in the cartridge, and jumps to the address it finds there. The game tells the console where the game begins.
+
+```js
+function wakeProcessor() {
+  cpu.sp = 0xFD;
+  cpu.interruptsOff = true;
+  cpu.nmiWaiting = false;
+  cpu.pc = readWord(0xFFFC);
+}
+```
+
+### The pile
+
+The stack is how the processor remembers where it was. Pushing stores a byte at the stack pointer and moves the pointer down. Pulling moves it back up and reads. Nothing checks for overflow: if a game pushes more than 256 bytes, the pointer wraps around and the pile eats itself.
+
+```js
+function push(value) {
+  write(0x0100 | cpu.sp, value);
+  cpu.sp = (cpu.sp - 1) & 0xFF;
+}
+
+function pull() {
+  cpu.sp = (cpu.sp + 1) & 0xFF;
+  return read(0x0100 | cpu.sp);
+}
+```
+
+### Flags as a byte
+
+Sometimes the six flags have to be saved on the pile, so they need to fit in one byte. Each flag has a fixed seat. Bit 5 is always 1. Bit 4 is not a real flag: it is set only when the flags are being saved because of a `BRK` instruction, so that code looking at the pile later can tell why they were saved.
+
+```js
+function flagsAsByte(becauseOfBreak) {
+  return (cpu.negative ? 0x80 : 0) | (cpu.overflow ? 0x40 : 0) | 0x20 | (becauseOfBreak ? 0x10 : 0)
+       | (cpu.decimal ? 0x08 : 0) | (cpu.interruptsOff ? 0x04 : 0) | (cpu.zero ? 0x02 : 0) | (cpu.carry ? 0x01 : 0);
+}
+
+function flagsFromByte(byte) {
+  cpu.negative = (byte & 0x80) !== 0;
+  cpu.overflow = (byte & 0x40) !== 0;
+  cpu.decimal = (byte & 0x08) !== 0;
+  cpu.interruptsOff = (byte & 0x04) !== 0;
+  cpu.zero = (byte & 0x02) !== 0;
+  cpu.carry = (byte & 0x01) !== 0;
+}
+```
+
+The `decimal` flag switched the original 6502 into a mode for adding decimal digits. Nintendo's copy of the chip has that circuit cut out. The flag can still be set and cleared, and it does nothing.
+
+### Being interrupted
+
+An interrupt is the hardware saying *stop what you are doing and run this instead*. The processor pushes its place and its flags, then jumps to an address stored near the top of the cartridge. There are three such addresses, side by side:
+
+| Stored at | Used when |
+|---|---|
+| `$FFFA` | The picture chip finished a frame (the *NMI*) |
+| `$FFFC` | Power on or reset |
+| `$FFFE` | A cartridge or the sound chip wants attention (the *IRQ*), or the program ran `BRK` |
+
+```js #interrupt
+function interrupt(vector, becauseOfBreak) {
+  push(cpu.pc >> 8);
+  push(cpu.pc & 0xFF);
+  push(flagsAsByte(becauseOfBreak));
+  cpu.interruptsOff = true;
+  cpu.pc = readWord(vector);
+}
+```
+
+The NMI matters more than any other event in the machine. It fires once per frame, at the moment the picture chip stops drawing. Nearly every game is built as one small loop that does nothing, plus an NMI routine that runs the whole game one step forward.
+
+## Where an instruction finds its data
+
+A 6502 instruction is one byte that says what to do, followed by zero, one or two bytes that say what to do it *to*. `next` reads a byte at the program counter and steps past it.
+
+```js
+function next() {
+  const value = read(cpu.pc);
+  cpu.pc = (cpu.pc + 1) & 0xFFFF;
+  return value;
+}
+
+function nextWord() { return next() | (next() << 8); }
+```
+
+The same operation, "load A" for instance, comes in several versions that differ only in how they find their byte. These are the *addressing modes*. There are eleven that matter, and each one is a small recipe that ends with an address.
+
+| Name here | Written | Where the data is |
+|---|---|---|
+| `imm` | `LDA #$05` | It is the next byte of the program itself |
+| `zp` | `LDA $10` | At an address in the first 256 bytes of memory |
+| `zpx`, `zpy` | `LDA $10,X` | Same, with X or Y added, wrapping within those 256 bytes |
+| `abs` | `LDA $1234` | At a full two-byte address |
+| `abx`, `aby` | `LDA $1234,X` | Same, with X or Y added |
+| `izx` | `LDA ($10,X)` | Add X to `$10`; an address is stored *there*; go to it |
+| `izy` | `LDA ($10),Y` | An address is stored at `$10`; add Y to it; go there |
+| `ind` | `JMP ($1234)` | An address is stored at `$1234`; used only by jump |
+| `rel` | `BNE label` | A short hop forward or back from here; used only by branches |
+
+The first 256 bytes of memory are called the *zero page*. An address there fits in one byte, so instructions that use it are shorter and faster. Games keep their busiest variables there.
+
+```js
+let pageCrossed = false;
+
+function indexed(base, offset) {
+  const address = (base + offset) & 0xFFFF;
+  pageCrossed = (address & 0xFF00) !== (base & 0xFF00);
+  return address;
+}
+
+const addressOf = {
+  imm() { const here = cpu.pc; cpu.pc = (cpu.pc + 1) & 0xFFFF; return here; },
+  zp()  { return next(); },
+  zpx() { return (next() + cpu.x) & 0xFF; },
+  zpy() { return (next() + cpu.y) & 0xFF; },
+  abs() { return nextWord(); },
+  abx() { return indexed(nextWord(), cpu.x); },
+  aby() { return indexed(nextWord(), cpu.y); },
+  izx() { const pointer = (next() + cpu.x) & 0xFF; return read(pointer) | (read((pointer + 1) & 0xFF) << 8); },
+  izy() { const pointer = next(); return indexed(read(pointer) | (read((pointer + 1) & 0xFF) << 8), cpu.y); },
+  ind() { const pointer = nextWord(); return read(pointer) | (read((pointer & 0xFF00) | ((pointer + 1) & 0xFF)) << 8); },
+  rel() { const hop = next(); return (cpu.pc + (hop < 0x80 ? hop : hop - 256)) & 0xFFFF; },
+};
+```
+
+`pageCrossed` records whether adding X or Y carried into the high byte of the address. When it does, the real chip needs one extra tick to fix the high byte, and we will charge for it.
+
+The `ind` recipe contains a faithful bug. If the pointer sits at the last byte of a page, say `$12FF`, the real chip fetches the second half of the address from `$1200` instead of `$1300`, because it forgets to carry. Programs written in 1985 know this. So must we.
+
+## The fifty-six instructions
+
+The 6502 has 56 instructions. Combined with the addressing modes they fill 151 of the 256 possible opcode bytes.
+
+We describe an instruction by its *kind*, because the kind decides everything mechanical about it:
+
+- A **read** instruction fetches a byte and does something with it. `LDA`, `ADC`, `CMP`.
+- A **write** instruction produces a byte and stores it. `STA`.
+- A **modify** instruction fetches a byte, changes it, and stores it back. `INC`, `ASL`.
+- A **simple** instruction touches no memory operand. `INX`, `CLC`, and the oddballs like `JSR`.
+- A **branch** tests a flag and hops if the test passes.
+
+```js
+const instructions = [];
+
+function teach(name, kind, opcodes, run) {
+  for (const mode in opcodes) instructions[opcodes[mode]] = { name, kind, mode, run };
+}
+function teachSimple(name, opcode, cycles, run) { instructions[opcode] = { name, kind: "simple", cycles, run }; }
+function teachBranch(name, opcode, test) { instructions[opcode] = { name, kind: "branch", run: test }; }
+```
+
+The opcode numbers look random and are not. The designers laid them out in a grid, so that for the eight most important instructions the mode can be read straight off the low bits. One function captures the pattern, and a second does the same for the shifts.
+
+```js
+function eightWays(base) {
+  return { izx: base + 0x01, zp: base + 0x05, imm: base + 0x09, abs: base + 0x0D,
+           izy: base + 0x11, zpx: base + 0x15, aby: base + 0x19, abx: base + 0x1D };
+}
+function fiveWays(base) {
+  return { zp: base + 0x06, acc: base + 0x0A, abs: base + 0x0E, zpx: base + 0x16, abx: base + 0x1E };
+}
+```
+
+Almost every instruction ends by setting the zero and negative flags from its result. "Negative" just means the top bit is set.
+
+```js
+function noting(value) {
+  cpu.zero = value === 0;
+  cpu.negative = value >= 0x80;
+  return value;
+}
+```
+
+### Loading, storing, moving
+
+```js
+teach("LDA", "read", eightWays(0xA0), value => { cpu.a = noting(value); });
+teach("LDX", "read", { imm: 0xA2, zp: 0xA6, zpy: 0xB6, abs: 0xAE, aby: 0xBE }, value => { cpu.x = noting(value); });
+teach("LDY", "read", { imm: 0xA0, zp: 0xA4, zpx: 0xB4, abs: 0xAC, abx: 0xBC }, value => { cpu.y = noting(value); });
+
+const { imm, ...storeWays } = eightWays(0x80);          // you cannot store into the program itself
+teach("STA", "write", storeWays, () => cpu.a);
+teach("STX", "write", { zp: 0x86, zpy: 0x96, abs: 0x8E }, () => cpu.x);
+teach("STY", "write", { zp: 0x84, zpx: 0x94, abs: 0x8C }, () => cpu.y);
+
+teachSimple("TAX", 0xAA, 2, () => { cpu.x = noting(cpu.a); });
+teachSimple("TAY", 0xA8, 2, () => { cpu.y = noting(cpu.a); });
+teachSimple("TXA", 0x8A, 2, () => { cpu.a = noting(cpu.x); });
+teachSimple("TYA", 0x98, 2, () => { cpu.a = noting(cpu.y); });
+teachSimple("TSX", 0xBA, 2, () => { cpu.x = noting(cpu.sp); });
+teachSimple("TXS", 0x9A, 2, () => { cpu.sp = cpu.x; });
+
+teachSimple("PHA", 0x48, 3, () => push(cpu.a));
+teachSimple("PLA", 0x68, 4, () => { cpu.a = noting(pull()); });
+teachSimple("PHP", 0x08, 3, () => push(flagsAsByte(true)));
+teachSimple("PLP", 0x28, 4, () => flagsFromByte(pull()));
+```
+
+The number after each simple opcode is how many ticks of the clock it takes. We will need that soon.
+
+### Logic and arithmetic
+
+```js
+teach("AND", "read", eightWays(0x20), value => { cpu.a = noting(cpu.a & value); });
+teach("ORA", "read", eightWays(0x00), value => { cpu.a = noting(cpu.a | value); });
+teach("EOR", "read", eightWays(0x40), value => { cpu.a = noting(cpu.a ^ value); });
+teach("BIT", "read", { zp: 0x24, abs: 0x2C }, value => {
+  cpu.zero = (cpu.a & value) === 0;
+  cpu.negative = (value & 0x80) !== 0;
+  cpu.overflow = (value & 0x40) !== 0;
+});
+
+function add(value) {
+  const sum = cpu.a + value + (cpu.carry ? 1 : 0);
+  cpu.overflow = (~(cpu.a ^ value) & (cpu.a ^ sum) & 0x80) !== 0;
+  cpu.carry = sum > 0xFF;
+  cpu.a = noting(sum & 0xFF);
+}
+teach("ADC", "read", eightWays(0x60), add);
+teach("SBC", "read", eightWays(0xE0), value => add(value ^ 0xFF));
+
+function compare(register, value) {
+  cpu.carry = register >= value;
+  noting((register - value) & 0xFF);
+}
+teach("CMP", "read", eightWays(0xC0), value => compare(cpu.a, value));
+teach("CPX", "read", { imm: 0xE0, zp: 0xE4, abs: 0xEC }, value => compare(cpu.x, value));
+teach("CPY", "read", { imm: 0xC0, zp: 0xC4, abs: 0xCC }, value => compare(cpu.y, value));
+```
+
+There is only one adder. The 6502 always adds the carry flag in, which is how programs chain bytes together into bigger numbers: add the low bytes, and the carry rides into the high bytes.
+
+Subtraction is addition in disguise. Flipping every bit of a number and adding one gives its negative, and the "one" is supplied by the carry flag. That is why `SBC` is one line, and why 6502 programmers set carry before subtracting.
+
+The `overflow` line asks: did two numbers of the same sign add up to a number of the other sign? If so the answer does not fit in a signed byte.
+
+### Counting and shifting
+
+```js
+teach("INC", "modify", { zp: 0xE6, zpx: 0xF6, abs: 0xEE, abx: 0xFE }, value => noting((value + 1) & 0xFF));
+teach("DEC", "modify", { zp: 0xC6, zpx: 0xD6, abs: 0xCE, abx: 0xDE }, value => noting((value - 1) & 0xFF));
+teachSimple("INX", 0xE8, 2, () => { cpu.x = noting((cpu.x + 1) & 0xFF); });
+teachSimple("INY", 0xC8, 2, () => { cpu.y = noting((cpu.y + 1) & 0xFF); });
+teachSimple("DEX", 0xCA, 2, () => { cpu.x = noting((cpu.x - 1) & 0xFF); });
+teachSimple("DEY", 0x88, 2, () => { cpu.y = noting((cpu.y - 1) & 0xFF); });
+
+teach("ASL", "modify", fiveWays(0x00), value => { cpu.carry = value >= 0x80; return noting((value << 1) & 0xFF); });
+teach("LSR", "modify", fiveWays(0x40), value => { cpu.carry = (value & 1) === 1; return noting(value >> 1); });
+teach("ROL", "modify", fiveWays(0x20), value => {
+  const carryIn = cpu.carry ? 1 : 0;
+  cpu.carry = value >= 0x80;
+  return noting(((value << 1) | carryIn) & 0xFF);
+});
+teach("ROR", "modify", fiveWays(0x60), value => {
+  const carryIn = cpu.carry ? 0x80 : 0;
+  cpu.carry = (value & 1) === 1;
+  return noting((value >> 1) | carryIn);
+});
+```
+
+A shift slides every bit one place over. The bit that falls off the end lands in the carry flag. The two *rotate* instructions also feed the old carry in at the other end, so a long number can be shifted one byte at a time.
+
+### Going somewhere else
+
+```js
+teachSimple("JMP", 0x4C, 3, () => { cpu.pc = addressOf.abs(); });
+teachSimple("JMP", 0x6C, 5, () => { cpu.pc = addressOf.ind(); });
+
+teachSimple("JSR", 0x20, 6, () => {
+  const target = addressOf.abs();
+  const lastByteOfThisInstruction = (cpu.pc - 1) & 0xFFFF;
+  push(lastByteOfThisInstruction >> 8);
+  push(lastByteOfThisInstruction & 0xFF);
+  cpu.pc = target;
+});
+teachSimple("RTS", 0x60, 6, () => { cpu.pc = ((pull() | (pull() << 8)) + 1) & 0xFFFF; });
+
+teachSimple("BRK", 0x00, 7, () => { cpu.pc = (cpu.pc + 1) & 0xFFFF; interrupt(0xFFFE, true); });
+teachSimple("RTI", 0x40, 6, () => { flagsFromByte(pull()); cpu.pc = pull() | (pull() << 8); });
+
+teachBranch("BPL", 0x10, () => !cpu.negative);
+teachBranch("BMI", 0x30, () => cpu.negative);
+teachBranch("BVC", 0x50, () => !cpu.overflow);
+teachBranch("BVS", 0x70, () => cpu.overflow);
+teachBranch("BCC", 0x90, () => !cpu.carry);
+teachBranch("BCS", 0xB0, () => cpu.carry);
+teachBranch("BNE", 0xD0, () => !cpu.zero);
+teachBranch("BEQ", 0xF0, () => cpu.zero);
+```
+
+`JSR` calls a subroutine: it saves where it was on the pile and jumps. `RTS` pulls that address back and continues. For reasons to do with how the chip's insides are timed, `JSR` saves the address of its own last byte, not of the next instruction, and `RTS` adds one to make up for it.
+
+`RTI` ends an interrupt routine by undoing what `interrupt` did in §#interrupt.
+
+### Flags by hand
+
+```js
+teachSimple("CLC", 0x18, 2, () => { cpu.carry = false; });
+teachSimple("SEC", 0x38, 2, () => { cpu.carry = true; });
+teachSimple("CLI", 0x58, 2, () => { cpu.interruptsOff = false; });
+teachSimple("SEI", 0x78, 2, () => { cpu.interruptsOff = true; });
+teachSimple("CLV", 0xB8, 2, () => { cpu.overflow = false; });
+teachSimple("CLD", 0xD8, 2, () => { cpu.decimal = false; });
+teachSimple("SED", 0xF8, 2, () => { cpu.decimal = true; });
+teachSimple("NOP", 0xEA, 2, () => {});
+```
+
+That is all fifty-six.
+
+## One step
+
+Now the heartbeat. `step` runs exactly one instruction and reports how many clock ticks, or *cycles*, it took.
+
+Timing is not decoration. The picture chip runs alongside the processor at a fixed ratio of three to one, and games are written against that ratio. A game that waits "about a third of a line" before changing the scroll is counting cycles. If our instructions cost the wrong amount, the status bar tears.
+
+The cost of an instruction follows from its kind and its mode. Fetching the opcode costs a cycle, each extra byte of address costs a cycle, each trip to memory costs a cycle, and modifying costs two more for the changing and the writing back.
+
+```js
+const cost = {
+  read:   { imm: 2, zp: 3, zpx: 4, zpy: 4, abs: 4, abx: 4, aby: 4, izx: 6, izy: 5 },
+  write:  {         zp: 3, zpx: 4, zpy: 4, abs: 4, abx: 5, aby: 5, izx: 6, izy: 6 },
+  modify: { acc: 2, zp: 5, zpx: 6,         abs: 6, abx: 7 },
+};
+```
+
+```js
+function step() {
+  cpu.stolenCycles = 0;
+  if (cpu.nmiWaiting) { cpu.nmiWaiting = false; interrupt(0xFFFA, false); return 7; }
+  if (board.wantsInterrupt && !cpu.interruptsOff) { interrupt(0xFFFE, false); return 7; }
+
+  const instruction = instructions[next()];
+  if (!instruction) return 2;                       // not one of the 56: treat it as a pause
+  const { kind, mode, run } = instruction;
+  pageCrossed = false;
+  let cycles;
+
+  if (kind === "read") {
+    run(read(addressOf[mode]()));
+    cycles = cost.read[mode] + (pageCrossed ? 1 : 0);
+  } else if (kind === "write") {
+    write(addressOf[mode](), run());
+    cycles = cost.write[mode];
+  } else if (kind === "modify") {
+    if (mode === "acc") cpu.a = run(cpu.a);
+    else {
+      const address = addressOf[mode]();
+      const before = read(address);
+      write(address, before);                       // the real chip writes the old value back first
+      write(address, run(before));
+    }
+    cycles = cost.modify[mode];
+  } else if (kind === "branch") {
+    const target = addressOf.rel();
+    cycles = 2;
+    if (run()) {
+      cycles = (target & 0xFF00) === (cpu.pc & 0xFF00) ? 3 : 4;
+      cpu.pc = target;
+    }
+  } else {
+    run();
+    cycles = instruction.cycles;
+  }
+  return cycles + cpu.stolenCycles;
+}
+```
+
+Before each instruction the processor checks whether anyone wants its attention. The NMI cannot be refused. The IRQ can, by setting the `interruptsOff` flag, which is why that flag exists.
+
+The mode named `acc` is for shifts that work on the A register directly. It has no address, so it is handled on the spot.
+
+A modify instruction writes twice: the untouched value, then the changed one. The first write is a side effect of how the chip shuffles data internally and is usually harmless. But one family of cartridges can tell the two writes apart, and some games count on it, so we keep it.
+
+The 105 opcode bytes that are not official instructions do strange and occasionally useful things on a real chip. A handful of games use them. This book treats them all as a two-cycle pause, which is wrong, and is the first entry in the list of shortcuts at the end.
+
+The processor is finished. It can run any 6502 program ever written. It just has nothing to look at yet.
+## How pictures are stored
+
+The NES cannot store a photograph. A full screen is 256 × 240 pixels, and the console does not have the memory to hold one. So the picture is built from parts, the way a mosaic is.
+
+The part is the **tile**: a square of 8 × 8 pixels. Each pixel in a tile is a number from 0 to 3. A tile does not know what colours those numbers mean. That is decided later, which lets the same tile be a green bush in one place and a white cloud in another. (In Super Mario Bros. they really are the same tile.)
+
+A number from 0 to 3 takes two bits. The cartridge stores a tile as sixteen bytes: first eight bytes holding the low bit of every pixel, one byte per row, then eight bytes holding the high bit.
+
+```text
+   low bits      high bits       pixels
+   . # # . . . . .   . . . . . . . .    . 1 1 . . . . .
+   # # # # . . . .   . . . # # . . .    1 1 1 3 2 . . .
+   # # # # # . . .   . . # # # # . .    1 1 3 3 3 2 . .
+```
+
+The cartridge's picture memory holds 512 tiles: two sheets of 256. Usually one sheet is used for backgrounds and the other for sprites.
+
+The picture chip has an address space of its own, entirely separate from the processor's:
+
+| Address | What is there |
+|---|---|
+| `$0000`–`$1FFF` | The two sheets of tiles, in the cartridge |
+| `$2000`–`$2FFF` | Four *tables* saying which tile goes where on screen |
+| `$3F00`–`$3F1F` | The palette: 32 slots, each naming one of the console's 64 colours |
+
+```js
+const ppu = {
+  control: 0, mask: 0, status: 0,
+  camera: 0, nextCamera: 0, fineX: 0,
+  halfWritten: false,
+  readBehind: 0,
+  spriteCursor: 0,
+  tables: new Uint8Array(4096),
+  palette: new Uint8Array(32),
+  sprites: new Uint8Array(256),
+};
+
+function pictureRead(address) {
+  address &= 0x3FFF;
+  if (address < 0x2000) return board.ppuRead(address);
+  if (address < 0x3F00) return ppu.tables[tableOffset(address)];
+  return ppu.palette[paletteSlot(address)];
+}
+
+function pictureWrite(address, value) {
+  address &= 0x3FFF;
+  if (address < 0x2000) board.ppuWrite(address, value);
+  else if (address < 0x3F00) ppu.tables[tableOffset(address)] = value;
+  else ppu.palette[paletteSlot(address)] = value & 0x3F;
+}
+```
+
+### The four tables that are really two
+
+A table is a grid of 32 × 30 tile numbers, one byte each, which is exactly one screen. After those 960 bytes come 64 more that choose colours; we get to them in the next chapter.
+
+The address space has room for four tables, arranged two by two. That gives a canvas of four screens for the game to scroll around on. But the console contains memory for only two. The cartridge's wiring decides how two real tables are stretched over four positions, and this is the `mirroring` we read from the file header.
+
+- **Vertical** wiring: left and right are different, top and bottom are copies. Good for games that scroll sideways.
+- **Horizontal** wiring: top and bottom are different, left and right are copies. Good for games that scroll up and down.
+
+Clever boards can change the wiring while the game runs, or pin all four positions to one table, or bring their own memory and offer four real tables.
+
+```js
+function tableOffset(address) {
+  const position = (address >> 10) & 3;
+  const wiring = board.mirroring;
+  const table = wiring === "vertical" ? position & 1
+              : wiring === "horizontal" ? position >> 1
+              : wiring === "low" ? 0
+              : wiring === "high" ? 1
+              : position;
+  return table * 1024 + (address & 0x3FF);
+}
+```
+
+### The palette
+
+There are eight little palettes of four colours: four for backgrounds, four for sprites. Colour 0 of every palette means "transparent", so those slots are never really used. The chip's designers noticed and wired the unused sprite slots back onto the background ones.
+
+```js
+function paletteSlot(address) {
+  const slot = address & 0x1F;
+  return (slot & 0x13) === 0x10 ? slot & 0x0F : slot;
+}
+```
+
+The 64 colours themselves were never specified as red, green and blue. The chip produces a television signal directly, and the colour you see depends on the television. This table is one widely used measurement of what came out.
+
+```js
+const television = [
+  0x666666, 0x002A88, 0x1412A7, 0x3B00A4, 0x5C007E, 0x6E0040, 0x6C0600, 0x561D00,
+  0x333500, 0x0B4800, 0x005200, 0x004F08, 0x00404D, 0x000000, 0x000000, 0x000000,
+  0xADADAD, 0x155FD9, 0x4240FF, 0x7527FE, 0xA01ACC, 0xB71E7B, 0xB53120, 0x994E00,
+  0x6B6D00, 0x388700, 0x0C9300, 0x008F32, 0x007C8D, 0x000000, 0x000000, 0x000000,
+  0xFFFEFF, 0x64B0FF, 0x9290FF, 0xC676FF, 0xF36AFF, 0xFE6ECC, 0xFE8170, 0xEA9E22,
+  0xBCBE00, 0x88D800, 0x5CE430, 0x45E082, 0x48CDDE, 0x4F4F4F, 0x000000, 0x000000,
+  0xFFFEFF, 0xC0DFFF, 0xD3D2FF, 0xE8C8FF, 0xFBC2FF, 0xFEC4EA, 0xFECCC5, 0xF7D8A5,
+  0xE4E594, 0xCFEF96, 0xBDF4AB, 0xB3F3CC, 0xB5EBF2, 0xB8B8B8, 0x000000, 0x000000,
+];
+
+// The same colours, repacked the way a browser canvas wants them.
+const colours = Uint32Array.from(television, rgb => 0xFF000000 | ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | (rgb >> 16));
+const screen = new Uint32Array(256 * 240);
+```
+
+## The eight mailboxes
+
+The processor and the picture chip share nothing but eight addresses, `$2000` to `$2007`. Everything a game ever shows on screen was arranged by writing bytes to these.
+
+| Address | Name | What it is for |
+|---|---|---|
+| `$2000` | control | Switches: which tile sheets to use, sprite height, whether to send the NMI |
+| `$2001` | mask | Switches: show the background, show sprites |
+| `$2002` | status | Read only: three bits of news from the chip |
+| `$2003`, `$2004` | sprite cursor and data | A slow way to fill in the sprite list |
+| `$2005` | scroll | Where the camera should be |
+| `$2006` | address | Point at a place in picture memory |
+| `$2007` | data | Read or write the byte at that place, and move along |
+
+### The camera
+
+The oddest thing about this chip is that it has one 15-bit register doing two jobs. When the game is filling in a table, the register is the address that `$2007` writes to. When the chip is drawing, the same register says which tile the electron beam is over. Setting the scroll position and setting a memory address are the same act.
+
+This book calls that register the `camera`. Its bits are packed like this:
+
+<figure>
+<svg viewBox="0 0 680 110" role="img" aria-label="The 15 bits of the camera register: three bits for the row within a tile, two bits choosing one of the four tables, five bits for the tile row, five bits for the tile column.">
+<rect class="d-box" x="40" y="30" width="120" height="40"/><text class="d-text" x="100" y="55" text-anchor="middle">y y y</text>
+<rect class="d-box d-strong" x="160" y="30" width="80" height="40"/><text class="d-text" x="200" y="55" text-anchor="middle">N N</text>
+<rect class="d-box" x="240" y="30" width="200" height="40"/><text class="d-text" x="340" y="55" text-anchor="middle">Y Y Y Y Y</text>
+<rect class="d-box" x="440" y="30" width="200" height="40"/><text class="d-text" x="540" y="55" text-anchor="middle">X X X X X</text>
+<text class="d-small" x="100" y="90" text-anchor="middle">row inside the tile</text><text class="d-small" x="200" y="90" text-anchor="middle">which table</text><text class="d-small" x="340" y="90" text-anchor="middle">tile row, 0–29</text><text class="d-small" x="540" y="90" text-anchor="middle">tile column, 0–31</text>
+<text class="d-small" x="40" y="22">bit 14</text><text class="d-small" x="640" y="22" text-anchor="end">bit 0</text>
+</svg>
+<figcaption>One register is both a memory address and a position on the four-screen canvas. The column inside the tile does not fit and lives separately, as <code>fineX</code>.</figcaption>
+</figure>
+
+There is a second copy, `nextCamera`. Writes to the scroll and address mailboxes land there first. The chip copies from it into the real camera at set moments: the sideways part at the start of every line, the up-and-down part once per frame. That is why a game can change the horizontal scroll halfway down the screen and have it take effect on the very next line, and why it cannot easily do the same with the vertical scroll.
+
+Both of those mailboxes need two writes to fill, because they carry more than a byte. `halfWritten` remembers whether we are waiting for the second.
+
+```js
+function writePictureChip(box, value) {
+  if (box === 0) {
+    const turningOnNmi = (value & 0x80) && !(ppu.control & 0x80);
+    if (turningOnNmi && (ppu.status & 0x80)) cpu.nmiWaiting = true;
+    ppu.control = value;
+    ppu.nextCamera = (ppu.nextCamera & 0x73FF) | ((value & 3) << 10);
+  }
+  else if (box === 1) ppu.mask = value;
+  else if (box === 3) ppu.spriteCursor = value;
+  else if (box === 4) {
+    ppu.sprites[ppu.spriteCursor] = value;
+    ppu.spriteCursor = (ppu.spriteCursor + 1) & 0xFF;
+  }
+  else if (box === 5) {
+    if (!ppu.halfWritten) {
+      ppu.nextCamera = (ppu.nextCamera & 0x7FE0) | (value >> 3);
+      ppu.fineX = value & 7;
+    } else {
+      ppu.nextCamera = (ppu.nextCamera & 0x0C1F) | ((value & 7) << 12) | ((value >> 3) << 5);
+    }
+    ppu.halfWritten = !ppu.halfWritten;
+  }
+  else if (box === 6) {
+    if (!ppu.halfWritten) {
+      ppu.nextCamera = (ppu.nextCamera & 0x00FF) | ((value & 0x3F) << 8);
+    } else {
+      ppu.nextCamera = (ppu.nextCamera & 0x7F00) | value;
+      ppu.camera = ppu.nextCamera;
+    }
+    ppu.halfWritten = !ppu.halfWritten;
+  }
+  else if (box === 7) {
+    pictureWrite(ppu.camera, value);
+    moveAlong();
+  }
+}
+
+function moveAlong() {
+  ppu.camera = (ppu.camera + (ppu.control & 0x04 ? 32 : 1)) & 0x7FFF;
+}
+```
+
+A scroll value is a pixel position from 0 to 255. Its top five bits are a tile column or row and go into the camera. Its bottom three bits are a position inside a tile.
+
+`moveAlong` steps by 1 to fill a table row by row, or by 32, the width of a table, to fill it column by column. Scrolling games draw the new strip of scenery at the edge of the screen as a column, so the choice matters.
+
+### Reading back
+
+```js
+function readPictureChip(box) {
+  if (box === 2) {
+    const news = ppu.status;
+    ppu.status &= 0x7F;
+    ppu.halfWritten = false;
+    return news;
+  }
+  if (box === 4) return ppu.sprites[ppu.spriteCursor];
+  if (box === 7) {
+    const address = ppu.camera & 0x3FFF;
+    let value = ppu.readBehind;
+    ppu.readBehind = pictureRead(address >= 0x3F00 ? address - 0x1000 : address);
+    if (address >= 0x3F00) value = ppu.palette[paletteSlot(address)];
+    moveAlong();
+    return value;
+  }
+  return 0;
+}
+```
+
+The status byte carries three pieces of news in its top three bits: *the frame is finished* (bit 7), *sprite zero was hit* (bit 6), and *too many sprites on a line* (bit 5). Reading it clears the first, so the same news is not delivered twice, and also resets the two-write sequence, which is how games make sure they are starting a pair from the beginning.
+
+Reading data is one step late. The chip hands over the byte it fetched *last* time and then fetches the one you asked for. Every game reads once, throws the result away, and reads again. Only the palette answers at once.
+
+### The sprite list, in one gulp
+
+A sprite is a tile that can sit anywhere on screen, independent of the grid. The chip keeps a list of 64, four bytes each. Filling 256 bytes through mailbox `$2004` one at a time would use most of the time a game has. So the console offers a shortcut: write a page number to `$4014`, and hardware copies 256 bytes from that page of memory straight into the list. The processor is frozen while it happens, for 513 cycles.
+
+```js
+function copySprites(page) {
+  for (let i = 0; i < 256; i++) ppu.sprites[(ppu.spriteCursor + i) & 0xFF] = read((page << 8) | i);
+  cpu.stolenCycles += 513;
+}
+```
+
+Games keep the sprite list in ordinary memory, edit it there at leisure, and gulp it across once a frame.
+
+## How a scanline is drawn
+
+A television draws its picture as horizontal lines, top to bottom, each line left to right. The NES picture has 240 of them. The real chip decides each pixel at the instant the beam passes over it. We will cheat slightly and decide a whole line at once.
+
+For one line, we fill in an array of 256 small numbers. Each number is a palette slot from 0 to 31, with 0 meaning "nothing here, show the backdrop colour".
+
+```js
+const line = new Uint8Array(256);
+
+function drawLine(y) {
+  line.fill(0);
+  if (showingAnything()) {
+    ppu.camera = (ppu.camera & 0x7BE0) | (ppu.nextCamera & 0x041F);     // start each line at the left
+    if (ppu.mask & 0x08) drawBackground();
+    if (!(ppu.mask & 0x02)) line.fill(0, 0, 8);                          // the game may hide the left 8 pixels
+    drawSprites(y);
+    moveCameraDown();
+  }
+  for (let x = 0; x < 256; x++) screen[y * 256 + x] = colours[ppu.palette[line[x]]];
+}
+
+function showingAnything() { return (ppu.mask & 0x18) !== 0; }
+```
+
+The mask `0x041F` picks out the sideways bits of the camera: the tile column and the left-or-right table bit. This is the copy from `nextCamera` promised in the last chapter.
+
+### The background
+
+The camera says which tile is under the left edge of the screen and how far down inside that tile we are. From there the recipe for each tile is:
+
+1. Look in the table to find which tile goes here.
+2. Look in the colour area of the table to find which of the four background palettes it uses.
+3. Fetch the one row of the tile's pixels that this line passes through: one byte of low bits and one of high bits.
+4. Lay down eight pixels.
+5. Step the camera one tile to the right.
+
+A line is 32 tiles wide, but if the screen is scrolled part-way through a tile, pieces of 33 are visible.
+
+```js
+function drawBackground() {
+  let camera = ppu.camera;
+  const rowInTile = (camera >> 12) & 7;
+  const sheet = ppu.control & 0x10 ? 0x1000 : 0x0000;
+
+  for (let column = 0; column < 33; column++) {
+    const tile = pictureRead(0x2000 | (camera & 0x0FFF));
+    const colourByte = pictureRead(0x23C0 | (camera & 0x0C00) | ((camera >> 4) & 0x38) | ((camera >> 2) & 0x07));
+    const quarter = ((camera >> 4) & 4) | (camera & 2);
+    const palette = (colourByte >> quarter) & 3;
+
+    const lowBits = pictureRead(sheet + tile * 16 + rowInTile);
+    const highBits = pictureRead(sheet + tile * 16 + rowInTile + 8);
+
+    for (let bit = 7; bit >= 0; bit--) {
+      const x = column * 8 + (7 - bit) - ppu.fineX;
+      if (x < 0 || x > 255) continue;
+      const pixel = ((lowBits >> bit) & 1) | (((highBits >> bit) & 1) << 1);
+      if (pixel) line[x] = palette * 4 + pixel;
+    }
+
+    if ((camera & 0x1F) === 31) camera = (camera & ~0x1F) ^ 0x0400;      // off the right edge: on to the next table
+    else camera++;
+  }
+}
+```
+
+The colour lookup is the fiddly part, and it explains a famous limitation. There was no room to give each tile its own palette. Instead the last 64 bytes of each table each cover a block of 4 × 4 tiles, and each byte holds four 2-bit palette numbers, one for each 2 × 2 quarter of the block. So colour on the NES changes in squares of 16 × 16 pixels. When you see an NES background where a patch of the wrong colour pokes out around an object, this is why.
+
+When the camera steps off the right-hand edge of a table, it wraps to column 0 and flips the "which table" bit. With vertical mirroring that is a genuinely different table, and the game can scroll sideways forever by redrawing whichever table is off screen.
+
+### Moving down
+
+After a line is drawn the camera moves down one pixel. Usually that just adds one to the row-inside-the-tile bits. Every eighth line it moves to the next tile row, and after row 29 it wraps to the top and flips the other table bit.
+
+```js
+function moveCameraDown() {
+  if ((ppu.camera & 0x7000) !== 0x7000) { ppu.camera += 0x1000; return; }
+  ppu.camera &= ~0x7000;
+  let row = (ppu.camera >> 5) & 31;
+  if (row === 29) { row = 0; ppu.camera ^= 0x0800; }
+  else if (row === 31) row = 0;
+  else row++;
+  ppu.camera = (ppu.camera & ~0x03E0) | (row << 5);
+}
+```
+
+A table has 30 rows of tiles, numbered 0 to 29, but five bits can count to 31. If a game points the camera at row 30 or 31 it is looking at the colour bytes as though they were tiles. The chip plays along, and wraps at 31 without flipping tables. Games do this by accident, and the garbage it shows is part of how they are remembered.
+
+## Why sprite zero matters
+
+Each of the 64 sprites is four bytes:
+
+| Byte | Meaning |
+|---|---|
+| 0 | Y position of the top edge, minus one |
+| 1 | Which tile |
+| 2 | Bits 0–1: palette. Bit 5: go behind the background. Bit 6: flip sideways. Bit 7: flip upside down |
+| 3 | X position of the left edge |
+
+To draw sprites on one line, we walk the list from sprite 0 to sprite 63 and keep the ones this line passes through. The hardware has room for only eight per line. The ninth and beyond are simply not drawn, which is the flicker you remember: games rotate which sprites lose, so that each is missing only some of the time.
+
+```js
+const taken = new Uint8Array(256);
+
+function drawSprites(y) {
+  taken.fill(0);
+  const height = ppu.control & 0x20 ? 16 : 8;
+  let found = 0;
+
+  for (let n = 0; n < 64; n++) {
+    let row = y - (ppu.sprites[n * 4] + 1);
+    if (row < 0 || row >= height) continue;
+    if (++found > 8) { ppu.status |= 0x20; break; }
+    if (!(ppu.mask & 0x10)) continue;                   // sprites hidden: they are still counted, not drawn
+
+    const tile = ppu.sprites[n * 4 + 1];
+    const traits = ppu.sprites[n * 4 + 2];
+    const left = ppu.sprites[n * 4 + 3];
+    if (traits & 0x80) row = height - 1 - row;
+
+    const address = height === 8
+      ? (ppu.control & 0x08 ? 0x1000 : 0) + tile * 16 + row
+      : (tile & 1) * 0x1000 + (tile & 0xFE) * 16 + (row < 8 ? row : row + 8);
+    const lowBits = pictureRead(address);
+    const highBits = pictureRead(address + 8);
+
+    for (let column = 0; column < 8; column++) {
+      const x = left + column;
+      if (x > 255 || taken[x]) continue;
+      if (x < 8 && !(ppu.mask & 0x04)) continue;
+      const bit = traits & 0x40 ? column : 7 - column;
+      const pixel = ((lowBits >> bit) & 1) | (((highBits >> bit) & 1) << 1);
+      if (pixel === 0) continue;
+
+      taken[x] = 1;
+      const backgroundHere = line[x] !== 0;
+      if (n === 0 && backgroundHere && x !== 255) ppu.status |= 0x40;         // sprite zero hit
+      if (!backgroundHere || !(traits & 0x20)) line[x] = 16 + (traits & 3) * 4 + pixel;
+    }
+  }
+}
+```
+
+Earlier sprites in the list win. The `taken` array marks pixels that some sprite has already claimed, so later ones cannot draw there. A sprite claims its pixel even if it is set to hide behind the background, which leads to an odd effect games exploit: a hidden early sprite can punch a hole in a visible later one.
+
+Tall sprites, 8 × 16, are two tiles stacked. The tile number's lowest bit picks the sheet, and the bottom half comes from the following tile, sixteen bytes on.
+
+### One line of code that games cannot live without
+
+The line marked *sprite zero hit* is the reason this chapter has its title.
+
+Think about Super Mario Bros. The top of the screen shows the score and the timer and stays still. Everything below it scrolls. But the chip has one scroll position for the whole picture. The only way to get a still bar above a moving world is to change the scroll position *while the picture is being drawn*, at the exact moment the beam passes from one into the other.
+
+<figure>
+<svg viewBox="0 0 680 230" role="img" aria-label="A screen split into a fixed status bar on top and a scrolling playfield below. Sprite zero sits at the bottom of the status bar, and the moment the beam reaches it the game changes the scroll.">
+<rect class="d-box" x="40" y="20" width="300" height="190" rx="4"/>
+<rect class="d-cart" x="40" y="20" width="300" height="44"/>
+<text class="d-text" x="56" y="47">MARIO 000200  WORLD 1-1  TIME 372</text>
+<line class="d-accent-line" x1="40" y1="64" x2="340" y2="64"/>
+<circle class="d-accent" cx="152" cy="59" r="5"/>
+<text class="d-small" x="190" y="140" text-anchor="middle">the playfield, drawn with the real scroll</text>
+<line class="d-line" x1="157" y1="59" x2="380" y2="59"/>
+<text class="d-text" x="388" y="52">sprite zero, parked on</text><text class="d-text" x="388" y="70">the bottom of a coin</text>
+<text class="d-small" x="388" y="100">1. frame starts with scroll = 0</text>
+<text class="d-small" x="388" y="120">2. game spins, watching bit 6 of $2002</text>
+<text class="d-small" x="388" y="140">3. beam draws sprite zero over the coin</text>
+<text class="d-small" x="388" y="160">4. bit 6 turns on</text>
+<text class="d-small" x="388" y="180">5. game writes the real scroll</text>
+</svg>
+<figcaption>The picture chip has no way to tell the program where the beam is. Sprite zero is the workaround.</figcaption>
+</figure>
+
+The processor has no clock and cannot see the beam. What it does have is this one bit. The chip raises it the first time a solid pixel of sprite number zero is drawn on top of a solid pixel of background. So the game hides sprite zero at a known spot on the last line of the status bar and goes round a tight loop reading `$2002` until the bit comes on. At that instant it knows where the beam is, and writes the scroll for the rest of the screen.
+
+Leave that one line out and Super Mario Bros. waits forever on its title screen.
+
+## Sixty times a second
+
+The pieces are built. What is left is the schedule that plays them in order.
+
+The chip counts 262 lines per frame, though only 240 are picture. Each line lasts 341 ticks of the chip's clock, called *dots*, and the processor gets one cycle for every three.
+
+<figure>
+<svg viewBox="0 0 680 190" role="img" aria-label="Timeline of one frame: lines 0 to 239 are drawn, line 240 is idle, lines 241 to 260 are the vertical blank where the game does its work, and line 261 prepares for the next frame.">
+<rect class="d-box" x="40" y="40" width="440" height="50"/><text class="d-text" x="260" y="62" text-anchor="middle">lines 0–239: the picture</text><text class="d-small" x="260" y="80" text-anchor="middle">processor must not touch picture memory</text>
+<rect class="d-box" x="480" y="40" width="14" height="50"/>
+<rect class="d-box d-strong" x="494" y="40" width="130" height="50"/><text class="d-text" x="559" y="62" text-anchor="middle">241–260</text><text class="d-small" x="559" y="80" text-anchor="middle">vertical blank</text>
+<rect class="d-cart" x="624" y="40" width="16" height="50"/>
+<line class="d-accent-line" x1="494" y1="24" x2="494" y2="110"/><circle class="d-accent" cx="494" cy="24" r="4"/>
+<text class="d-text" x="494" y="130" text-anchor="middle">NMI fires here</text>
+<text class="d-small" x="494" y="148" text-anchor="middle">the game wakes, updates the picture,</text><text class="d-small" x="494" y="164" text-anchor="middle">then runs its logic for the next frame</text>
+<text class="d-small" x="487" y="34" text-anchor="middle">240</text><text class="d-small" x="632" y="34" text-anchor="middle">261</text>
+<text class="d-small" x="40" y="110">89,342 dots · 29,780⅔ processor cycles · 16.6 milliseconds</text>
+</svg>
+<figcaption>One frame. The game does all its drawing work in the short strong box on the right, while the beam is travelling back to the top of the tube.</figcaption>
+</figure>
+
+The stretch from line 241 to line 260 is the *vertical blank*. The beam is off, so it is the one time the game may write to picture memory without scrambling the image. The chip announces it two ways: it sets bit 7 of the status byte, and, if the game has asked for it, it fires the NMI.
+
+First, a way to let the processor run for a measured stretch. It is given time in dots. If its last instruction ran past the end of its allowance, it starts the next stretch already in debt.
+
+```js
+let dotsOwed = 0;
+
+function runProcessor(dots) {
+  dotsOwed += dots;
+  while (dotsOwed > 0) {
+    const cycles = step();
+    cpu.clock += cycles;
+    runSound(cycles);
+    dotsOwed -= cycles * 3;
+  }
+}
+```
+
+And then the frame itself. This function is the entire console, in time order.
+
+```js
+function runFrame() {
+  for (let y = 0; y < 240; y++) {
+    drawLine(y);
+    runProcessor(260);
+    if (showingAnything()) board.endOfLine();
+    runProcessor(81);
+  }
+
+  runProcessor(341);                                   // line 240: nothing happens
+
+  ppu.status |= 0x80;                                  // line 241: the frame is finished
+  if (ppu.control & 0x80) cpu.nmiWaiting = true;
+  runProcessor(20 * 341);                              // the vertical blank
+
+  ppu.status &= 0x1F;                                  // line 261: clear the news
+  runProcessor(260);
+  if (showingAnything()) {
+    board.endOfLine();
+    ppu.camera = (ppu.camera & 0x041F) | (ppu.nextCamera & 0x7BE0);    // point the camera back at the top
+  }
+  runProcessor(81);
+}
+```
+
+Here is the trade this book makes, stated plainly. We draw line *y* in one go, *then* let the processor run for the time that line takes. So anything the processor changes during a line shows up on the next line. For a game that splits the screen with sprite zero, that is exactly right: it changes the scroll during one line and wants the new scroll on the following one. For the rare game that changes something in the middle of a line and wants the change halfway across, we are wrong by up to a line.
+
+The little interruption at dot 260 of each line is for one kind of cartridge, which counts lines by spying on the picture chip. It gets its turn in "Bigger cartridges".
+
+On the last line, the up-and-down half of the camera is copied from `nextCamera`. With that, the camera is back at the top of whatever the game wants to show, and the next frame begins.
+## Eight buttons, one wire
+
+A controller has eight buttons and the console reads them through a single data wire. Inside the controller is a shift register: a row of eight one-bit cells. When the game pulses the *latch* line, all eight buttons are photographed into the cells at once. After that, each read hands over the bit in the first cell and shuffles the rest along. Eight reads, eight buttons, always in the same order: A, B, Select, Start, Up, Down, Left, Right.
+
+```js
+const controllers = [{ held: 0, cells: 0 }, { held: 0, cells: 0 }];
+const buttons = { a: 0x01, b: 0x02, select: 0x04, start: 0x08, up: 0x10, down: 0x20, left: 0x40, right: 0x80 };
+let latchOpen = false;
+
+function latchControllers(value) {
+  latchOpen = (value & 1) === 1;
+  if (latchOpen) for (const pad of controllers) pad.cells = pad.held;
+}
+
+function readController(which) {
+  const pad = controllers[which];
+  if (latchOpen) return 0x40 | (pad.held & 1);
+  const bit = pad.cells & 1;
+  pad.cells = (pad.cells >> 1) | 0x80;
+  return 0x40 | bit;
+}
+
+function hold(button, isDown, which = 0) {
+  if (isDown) controllers[which].held |= buttons[button];
+  else controllers[which].held &= ~buttons[button];
+}
+```
+
+After the eighth read an official controller answers 1 forever, which is what the `| 0x80` feeds in. The `0x40` is electrical noise that happens to be reliable: nothing drives the upper wires during the read, so they still hold the top bits of the address, `$40`, from a moment earlier. At least one game checks for it.
+
+`hold` is the only door from the outside world into the machine. The last chapter connects your keyboard to it.
+
+## Sound from four voices
+
+The sound chip has five voices. This book builds four: two *pulse* voices that carry most melodies, a *triangle* voice that usually plays bass, and a *noise* voice for drums and explosions. The fifth plays recorded samples and is left out.
+
+Every voice works the same way underneath. A timer counts down. Each time it reaches zero it reloads from the voice's `period` and nudges a little sequencer forward one step. A long period means slow steps and a low note.
+
+Every voice also carries a `length`: a countdown that silences the note when it runs out, so a game can start a sound and forget about it.
+
+```js
+const SAMPLE_RATE = 44100;
+const PROCESSOR_HZ = 1789773;
+const samples = [];
+
+function makeVoice() {
+  return { on: false, length: 0, halt: false, period: 0, timer: 0, step: 0,
+           constant: false, volume: 0, fade: 0, fadeTimer: 0, fadeRestart: false };
+}
+
+const pulses = [makeVoice(), makeVoice()];
+const triangle = makeVoice();
+const noise = makeVoice();
+
+for (const pulse of pulses)
+  Object.assign(pulse, { duty: 0, sweepOn: false, sweepPeriod: 0, sweepDown: false, sweepShift: 0, sweepTimer: 0, sweepRestart: false });
+Object.assign(triangle, { hold: 0, holdReload: 0, holdRestart: false });
+Object.assign(noise, { shifter: 1, short: false, period: 4 });
+
+const noteLengths = [10, 254, 20, 2, 40, 4, 80, 6, 160, 8, 60, 10, 14, 12, 26, 14,
+                     12, 16, 24, 18, 48, 20, 96, 22, 192, 24, 72, 26, 16, 28, 32, 30];
+const noisePeriods = [4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068];
+```
+
+### The shapes
+
+A pulse voice is a square wave: fully on, then fully off. Its sequencer has eight steps, and the `duty` setting picks how many of the eight are on. An even split sounds hollow, like a clarinet. A lopsided one sounds thin and reedy.
+
+The triangle voice walks down a 32-step staircase and back up. It has no volume control at all; it is either playing or not.
+
+The noise voice makes its hiss from a 15-bit shift register that feeds two of its own bits back into itself, which produces a sequence that sounds random and repeats only after 32,767 steps. In `short` mode it taps a different bit and the sequence repeats after 93 steps, which sounds like a metallic buzz.
+
+```js
+const dutyShapes = [
+  [0, 1, 0, 0, 0, 0, 0, 0],
+  [0, 1, 1, 0, 0, 0, 0, 0],
+  [0, 1, 1, 1, 1, 0, 0, 0],
+  [1, 0, 0, 1, 1, 1, 1, 1],
+];
+const triangleShape = Array.from({ length: 32 }, (_, i) => (i < 16 ? 15 - i : i - 16));
+
+function loudness(voice) { return voice.constant ? voice.volume : voice.fade; }
+
+function sweepTarget(pulse) {
+  const change = pulse.period >> pulse.sweepShift;
+  if (!pulse.sweepDown) return pulse.period + change;
+  return Math.max(0, pulse.period - change - (pulse === pulses[0] ? 1 : 0));
+}
+
+function mix() {
+  let square = 0;
+  for (const pulse of pulses) {
+    const audible = pulse.length > 0 && pulse.period >= 8 && sweepTarget(pulse) <= 0x7FF;
+    if (audible && dutyShapes[pulse.duty][pulse.step]) square += loudness(pulse);
+  }
+  const hiss = noise.length > 0 && !(noise.shifter & 1) ? loudness(noise) : 0;
+  return 0.00752 * square + 0.00851 * triangleShape[triangle.step] + 0.00494 * hiss;
+}
+```
+
+The three numbers in the last line are how loud each kind of voice is at the console's output jack. The triangle is the loudest per step, which is why NES bass lines carry so well.
+
+The `pulses[0]` test is a real wart. When sweeping downward, the first pulse voice subtracts one more than the second, because the two were built with slightly different adders. Composers who play both voices in unison and bend them get a faint beating from it.
+
+### The registers
+
+Each voice has four mailboxes. The pattern is the same for all of them: the first sets loudness, the third and fourth set the period, and writing the fourth also strikes the note.
+
+```js
+function writeSoundChip(address, value) {
+  const part = address & 3;
+
+  if (address < 0x4008) {
+    const pulse = pulses[(address >> 2) & 1];
+    if (part === 0) { pulse.duty = value >> 6; setLoudness(pulse, value); }
+    if (part === 1) {
+      pulse.sweepOn = (value & 0x80) !== 0;
+      pulse.sweepPeriod = (value >> 4) & 7;
+      pulse.sweepDown = (value & 0x08) !== 0;
+      pulse.sweepShift = value & 7;
+      pulse.sweepRestart = true;
+    }
+    if (part === 2) pulse.period = (pulse.period & 0x700) | value;
+    if (part === 3) { pulse.period = (pulse.period & 0x0FF) | ((value & 7) << 8); pulse.step = 0; strike(pulse, value); }
+  }
+  else if (address < 0x400C) {
+    if (part === 0) { triangle.halt = (value & 0x80) !== 0; triangle.holdReload = value & 0x7F; }
+    if (part === 2) triangle.period = (triangle.period & 0x700) | value;
+    if (part === 3) { triangle.period = (triangle.period & 0x0FF) | ((value & 7) << 8); strike(triangle, value); triangle.holdRestart = true; }
+  }
+  else if (address < 0x4010) {
+    if (part === 0) setLoudness(noise, value);
+    if (part === 2) { noise.short = (value & 0x80) !== 0; noise.period = noisePeriods[value & 15]; }
+    if (part === 3) strike(noise, value);
+  }
+  else if (address === 0x4015) {
+    [pulses[0], pulses[1], triangle, noise].forEach((voice, n) => {
+      voice.on = (value & (1 << n)) !== 0;
+      if (!voice.on) voice.length = 0;
+    });
+  }
+  else if (address === 0x4017) {
+    fiveBeats = (value & 0x80) !== 0;
+    beat = 0;
+    beatTimer = 0;
+    if (fiveBeats) { quarterBeat(); halfBeat(); }
+  }
+}
+
+function setLoudness(voice, value) {
+  voice.halt = (value & 0x20) !== 0;
+  voice.constant = (value & 0x10) !== 0;
+  voice.volume = value & 0x0F;
+}
+
+function strike(voice, value) {
+  if (voice.on) voice.length = noteLengths[value >> 3];
+  voice.fadeRestart = true;
+}
+
+function readSoundStatus() {
+  return (pulses[0].length ? 1 : 0) | (pulses[1].length ? 2 : 0) | (triangle.length ? 4 : 0) | (noise.length ? 8 : 0);
+}
+```
+
+### The metronome
+
+Notes on the NES fade, bend and stop on their own, without the game doing anything. A metronome inside the chip ticks about 240 times a second. On every tick, volumes fade. On every second tick, note lengths count down and pitches sweep.
+
+```js
+let beat = 0, beatTimer = 0, fiveBeats = false;
+
+function quarterBeat() {
+  for (const voice of [pulses[0], pulses[1], noise]) {
+    if (voice.fadeRestart) { voice.fadeRestart = false; voice.fade = 15; voice.fadeTimer = voice.volume; }
+    else if (voice.fadeTimer > 0) voice.fadeTimer--;
+    else {
+      voice.fadeTimer = voice.volume;
+      if (voice.fade > 0) voice.fade--;
+      else if (voice.halt) voice.fade = 15;
+    }
+  }
+  if (triangle.holdRestart) triangle.hold = triangle.holdReload;
+  else if (triangle.hold > 0) triangle.hold--;
+  if (!triangle.halt) triangle.holdRestart = false;
+}
+
+function halfBeat() {
+  for (const voice of [pulses[0], pulses[1], triangle, noise])
+    if (voice.length > 0 && !voice.halt) voice.length--;
+
+  for (const pulse of pulses) {
+    const target = sweepTarget(pulse);
+    if (pulse.sweepTimer === 0 && pulse.sweepOn && pulse.sweepShift > 0 && pulse.period >= 8 && target <= 0x7FF)
+      pulse.period = target;
+    if (pulse.sweepTimer === 0 || pulse.sweepRestart) { pulse.sweepTimer = pulse.sweepPeriod; pulse.sweepRestart = false; }
+    else pulse.sweepTimer--;
+  }
+}
+
+function tickMetronome() {
+  const now = beat;
+  beat = (beat + 1) % (fiveBeats ? 5 : 4);
+  if (fiveBeats && now === 3) return;                   // the five-beat pattern has one silent beat
+  quarterBeat();
+  if (now === 1 || now === (fiveBeats ? 4 : 3)) halfBeat();
+}
+```
+
+When a voice is not set to constant volume, its `volume` number is reused as the *speed* of the fade. A jump sound in a platform game is a pulse note with a fast fade and an upward sweep, set up with four writes and then left alone.
+
+The triangle has no fade, so it has a second, finer countdown called `hold` to give short notes.
+
+### Turning cycles into sound
+
+The chip changes its output up to 1.79 million times a second. A sound card wants 44,100 numbers a second. For every processor cycle we advance the timers, look at what the mixed output is, and add it to a running total. About every 40 cycles we push the average into `samples`. Averaging, instead of just peeking once every 40 cycles, is what keeps high notes from turning into a harsh whine.
+
+```js
+let sampleClock = 0, sampleSum = 0, sampleCount = 0, evenCycle = false;
+
+function runSound(cycles) {
+  for (let i = 0; i < cycles; i++) {
+    evenCycle = !evenCycle;
+    if (evenCycle) {
+      for (const pulse of pulses)
+        if (--pulse.timer < 0) { pulse.timer = pulse.period; pulse.step = (pulse.step + 1) & 7; }
+    }
+    if (--triangle.timer < 0) {
+      triangle.timer = triangle.period;
+      if (triangle.length > 0 && triangle.hold > 0 && triangle.period > 1) triangle.step = (triangle.step + 1) & 31;
+    }
+    if (--noise.timer < 0) {
+      noise.timer = noise.period;
+      const feedback = (noise.shifter ^ (noise.shifter >> (noise.short ? 6 : 1))) & 1;
+      noise.shifter = (noise.shifter >> 1) | (feedback << 14);
+    }
+    if (++beatTimer >= 7457) { beatTimer = 0; tickMetronome(); }
+
+    sampleSum += mix();
+    sampleCount++;
+    sampleClock += SAMPLE_RATE;
+    if (sampleClock >= PROCESSOR_HZ) {
+      sampleClock -= PROCESSOR_HZ;
+      samples.push(sampleSum / sampleCount);
+      sampleSum = sampleCount = 0;
+    }
+  }
+}
+```
+
+The pulse timers tick on every other cycle and the others on every cycle. That is how the hardware is built, and it is why a triangle note sounds an octave below a pulse note with the same period.
+
+## Bigger cartridges
+
+The processor can see 32K of program. Super Mario Bros. 3 has 256K. The difference is made up by circuitry on the cartridge that slides the windows from §#board around on command.
+
+A game commands its board by writing to ROM. The write cannot change the ROM, but the board is listening. Each family of boards understands the writes differently, and each of the functions below teaches a plain board one family's rules. Together with board 0, these four cover most of the games ever released for the console.
+
+### Board 2: swap half the program
+
+The simplest scheme. The upper 16K of program is pinned to the end of the ROM, and holds the code that must always be reachable. The lower 16K shows whichever bank the game last asked for. Mega Man, Castlevania and Contra work this way.
+
+```js
+boards[2] = function (board) {
+  board.showProgram(2, -2);
+  board.showProgram(3, -1);
+  board.command = (address, value) => {
+    board.showProgram(0, value * 2);
+    board.showProgram(1, value * 2 + 1);
+  };
+};
+```
+
+### Board 3: swap all the pictures
+
+The program is fixed; the entire 8K of pictures is swapped at once. It gives a small game a different set of tiles for each level.
+
+```js
+boards[3] = function (board) {
+  board.command = (address, value) => {
+    for (let window = 0; window < 8; window++) board.showPictures(window, value * 8 + window);
+  };
+};
+```
+
+### Board 1: one bit at a time
+
+This board has four settings registers of five bits each, but to save pins on the chip it accepts only one bit per write. The game writes five times; on the fifth, the collected bits drop into whichever register the last address selected. A write with the top bit set clears the collector and starts over.
+
+The four registers choose the table wiring, how the windows are grouped, and which banks they show. The Legend of Zelda and Metroid use it.
+
+```js
+boards[1] = function (board) {
+  const settings = [0x0C, 0, 0, 0];          // layout, pictures A, pictures B, program
+  let collected = 0, count = 0, lastWrite = -1;
+
+  function apply() {
+    const [layout, picturesA, picturesB, program] = settings;
+    board.mirroring = ["low", "high", "vertical", "horizontal"][layout & 3];
+
+    const style = (layout >> 2) & 3;
+    const lower = style === 2 ? 0 : style === 3 ? program & 0x0F : program & 0x0E;
+    const upper = style === 2 ? program & 0x0F : style === 3 ? -1 : (program & 0x0E) | 1;
+    board.showProgram(0, lower * 2);
+    board.showProgram(1, lower * 2 + 1);
+    board.showProgram(2, upper * 2);
+    board.showProgram(3, upper * 2 + 1);
+
+    const separateHalves = (layout & 0x10) !== 0;
+    for (let window = 0; window < 4; window++) {
+      board.showPictures(window, (separateHalves ? picturesA : picturesA & 0x1E) * 4 + window);
+      board.showPictures(window + 4, separateHalves ? picturesB * 4 + window : (picturesA & 0x1E) * 4 + 4 + window);
+    }
+  }
+
+  board.command = (address, value) => {
+    const sameInstruction = cpu.clock === lastWrite;
+    lastWrite = cpu.clock;
+    if (sameInstruction) return;
+
+    if (value & 0x80) { collected = 0; count = 0; settings[0] |= 0x0C; }
+    else {
+      collected |= (value & 1) << count;
+      if (++count < 5) return;
+      settings[(address >> 13) & 3] = collected;
+      collected = 0;
+      count = 0;
+    }
+    apply();
+  };
+  apply();
+};
+```
+
+Here is where the double write from "One step" earns its keep. A common way to reset this board is `INC` on a ROM byte that holds `$FF`. The processor writes back the old `$FF`, top bit set, and the board resets. One cycle later it writes the new value, `$00`, and the real board ignores it because it arrived too soon after the first. We do the same by ignoring a second write that carries the same clock reading as the one before.
+
+### Board 4: a cartridge that counts lines
+
+The most capable of the common boards. Super Mario Bros. 3 and Kirby's Adventure use it. It has eight bank registers, set in two steps: write to an even address to choose a register, then to the next odd address to give it a value. Two bits of the choosing byte rearrange which windows the registers control.
+
+Its special trick is a counter. The game loads it with a number, and the board counts down once per line of picture. At zero it raises the processor's interrupt line. That gives a game what sprite zero could give only once per frame and only by burning processor time: a tap on the shoulder at any line it chooses. A status bar at the *bottom* of the screen, as in Super Mario Bros. 3, is done this way.
+
+```js
+boards[4] = function (board) {
+  const bank = [0, 2, 4, 5, 6, 7, 0, 1];
+  let choice = 0, countFrom = 0, counter = 0, restart = false, armed = false;
+
+  function apply() {
+    const flip = choice & 0x80 ? 4 : 0;
+    board.showPictures(0 ^ flip, bank[0] & 0xFE);
+    board.showPictures(1 ^ flip, bank[0] | 1);
+    board.showPictures(2 ^ flip, bank[1] & 0xFE);
+    board.showPictures(3 ^ flip, bank[1] | 1);
+    for (let n = 0; n < 4; n++) board.showPictures((4 + n) ^ flip, bank[2 + n]);
+
+    const swapped = (choice & 0x40) !== 0;
+    board.showProgram(swapped ? 2 : 0, bank[6]);
+    board.showProgram(1, bank[7]);
+    board.showProgram(swapped ? 0 : 2, -2);
+    board.showProgram(3, -1);
+  }
+
+  board.command = (address, value) => {
+    const register = address & 0xE001;
+    if (register === 0x8000) choice = value;
+    else if (register === 0x8001) bank[choice & 7] = value;
+    else if (register === 0xA000) { if (board.mirroring !== "four") board.mirroring = value & 1 ? "horizontal" : "vertical"; }
+    else if (register === 0xC000) countFrom = value;
+    else if (register === 0xC001) restart = true;
+    else if (register === 0xE000) { armed = false; board.wantsInterrupt = false; }
+    else if (register === 0xE001) armed = true;
+    apply();
+  };
+
+  board.endOfLine = () => {
+    if (counter === 0 || restart) { counter = countFrom; restart = false; }
+    else counter--;
+    if (counter === 0 && armed) board.wantsInterrupt = true;
+  };
+
+  apply();
+};
+```
+
+The real board does not know what a line is. It watches one address wire of the picture chip, which happens to twitch once per line when the chip moves from fetching background tiles to fetching sprite tiles, around dot 260. That is the reason `runFrame` stops at dot 260 to call `endOfLine`.
+
+## Turning it on
+
+Inserting a cartridge builds its board, clears the console's memory, and wakes the processor. From then on, calling `runFrame` sixty times a second is the whole job.
+
+```js
+function insertCartridge(file) {
+  board = makeBoard(readCartridge(file));
+  memory.fill(0);
+  ppu.tables.fill(0);
+  ppu.palette.fill(0);
+  ppu.sprites.fill(0);
+  ppu.control = ppu.mask = ppu.status = 0;
+  ppu.camera = ppu.nextCamera = ppu.fineX = 0;
+  ppu.halfWritten = false;
+  writeSoundChip(0x4015, 0);
+  dotsOwed = 0;
+  wakeProcessor();
+}
+
+function pressReset() {
+  ppu.control = ppu.mask = 0;
+  writeSoundChip(0x4015, 0);
+  wakeProcessor();
+}
+```
+
+Everything up to this point is the machine, and none of it knows what a browser is. It needs four things from the world outside: somewhere to put `screen`, somewhere to send `samples`, someone to call `hold`, and a clock. The rest of this chapter is the glue for a web page. The blocks are marked *host* because they are the only part you would rewrite to run the machine somewhere else.
+
+### Picture and pace
+
+A browser calls `tick` each time the display is ready for a new image. Displays run at different speeds, so we do not assume one call means one frame. We keep count of how much real time has passed and run as many NES frames as that time has earned.
+
+```js host
+const canvas = document.getElementById("screen");
+const context = canvas.getContext("2d");
+const image = context.createImageData(256, 240);
+const pixels = new Uint32Array(image.data.buffer);
+
+const FRAME_MS = 1000 / 60.0988;
+let playing = false, lastTime = 0, timeOwed = 0;
+
+function tick(now) {
+  requestAnimationFrame(tick);
+  const elapsed = Math.min(now - lastTime, 100);
+  lastTime = now;
+  if (!playing) return;
+
+  timeOwed += elapsed;
+  while (timeOwed >= FRAME_MS) {
+    runFrame();
+    playSamples();
+    timeOwed -= FRAME_MS;
+  }
+  pixels.set(screen);
+  context.putImageData(image, 0, 0);
+}
+requestAnimationFrame(tick);
+```
+
+### Sound
+
+Browsers do not let a page make noise until the reader asks for it, so sound starts when the Sound button is pressed. After each frame we wrap that frame's samples in a small buffer and schedule it to play immediately after the previous one.
+
+```js host
+let audio = null, speaker = null, soundOn = false, soundClock = 0;
+
+function playSamples() {
+  const ready = soundOn && audio.state === "running" && samples.length > 0;
+  if (!ready || soundClock > audio.currentTime + 0.25) { samples.length = 0; return; }
+
+  const buffer = audio.createBuffer(1, samples.length, SAMPLE_RATE);
+  buffer.getChannelData(0).set(samples);
+  samples.length = 0;
+
+  const source = audio.createBufferSource();
+  source.buffer = buffer;
+  source.connect(speaker);
+  soundClock = Math.max(soundClock, audio.currentTime + 0.04);
+  source.start(soundClock);
+  soundClock += buffer.duration;
+}
+
+document.getElementById("sound").addEventListener("click", event => {
+  if (!audio) {
+    audio = new AudioContext({ sampleRate: SAMPLE_RATE });
+    speaker = audio.createBiquadFilter();
+    speaker.type = "highpass";
+    speaker.frequency.value = 40;
+    speaker.connect(audio.destination);
+  }
+  soundOn = !soundOn;
+  if (soundOn) audio.resume(); else audio.suspend();
+  event.target.textContent = soundOn ? "Sound off" : "Sound on";
+});
+```
+
+The filter removes the steady offset in the chip's output, which a loudspeaker cannot play and which would otherwise thump every time the sound starts or stops.
+
+### Buttons
+
+The keys work only while the screen has the keyboard's attention, so that arrow keys still scroll the book the rest of the time. Click the screen to play.
+
+```js host
+const keys = {
+  ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
+  KeyX: "a", KeyZ: "b", Enter: "start", ShiftLeft: "select", ShiftRight: "select",
+};
+
+function onKey(event, isDown) {
+  const button = keys[event.code];
+  if (!button) return;
+  hold(button, isDown);
+  event.preventDefault();
+}
+canvas.addEventListener("keydown", event => onKey(event, true));
+canvas.addEventListener("keyup", event => onKey(event, false));
+canvas.addEventListener("blur", () => { controllers[0].held = 0; });
+```
+
+### Cartridges
+
+Choose a `.nes` file, or drag one onto the screen. The file is read inside your browser and goes nowhere else.
+
+```js host
+const note = document.getElementById("note");
+
+async function loadFile(file) {
+  try {
+    insertCartridge(new Uint8Array(await file.arrayBuffer()));
+    note.textContent = "Playing " + file.name;
+    playing = true;
+    canvas.focus();
+  } catch (problem) {
+    note.textContent = problem.message;
+  }
+}
+
+document.getElementById("rom").addEventListener("change", event => {
+  if (event.target.files[0]) loadFile(event.target.files[0]);
+});
+canvas.addEventListener("dragover", event => event.preventDefault());
+canvas.addEventListener("drop", event => {
+  event.preventDefault();
+  if (event.dataTransfer.files[0]) loadFile(event.dataTransfer.files[0]);
+});
+
+document.getElementById("reset").addEventListener("click", () => { pressReset(); canvas.focus(); });
+document.getElementById("pause").addEventListener("click", event => {
+  playing = !playing;
+  event.target.textContent = playing ? "Pause" : "Resume";
+});
+```
+
+One thing is still missing: a cartridge in the slot when the book opens. The appendix makes one.
+
+## Appendix: a cartridge of our own
+
+A book about a console should come with a game, and this one cannot ship anyone else's. So here is a very small cartridge written for the occasion: a ball bounces around a brick wall and beeps when it hits an edge. The direction pad steers it. A beeps on demand.
+
+It is small enough to read in full, and it uses every part of the machine the book has built: the reset vector, the two-write address mailbox, a table of tiles, the palette, the NMI, the sprite gulp, the controller's shift register, and a pulse voice with a fade.
+
+### Drawing tiles
+
+A tile is written as eight rows of eight characters. A dot is colour 0 and the digits are colours 1 to 3. The function splits each pixel into its low and high bit, the way "How pictures are stored" described.
+
+```js
+function drawTile(rows) {
+  const lowBits = [], highBits = [];
+  for (const row of rows) {
+    let low = 0, high = 0;
+    for (const pixel of row) {
+      const colour = pixel === "." ? 0 : Number(pixel);
+      low = (low << 1) | (colour & 1);
+      high = (high << 1) | (colour >> 1);
+    }
+    lowBits.push(low);
+    highBits.push(high);
+  }
+  return [...lowBits, ...highBits];
+}
+
+const demoTiles = [
+  drawTile(["........", "........", "........", "........", "........", "........", "........", "........"]),
+  drawTile(["33333331",
+            "32222221",
+            "32222221",
+            "32222221",
+            "32222221",
+            "32222221",
+            "32222221",
+            "11111111"]),
+  drawTile(["..1111..",
+            ".112221.",
+            "11222222",
+            "12222223",
+            "12222233",
+            "22222233",
+            ".222333.",
+            "..3333.."]),
+];
+```
+
+### A very small assembler
+
+Machine code is a list of bytes, and most of it can simply be typed in. The tedious part is addresses: a jump needs to know where its target ended up, and a branch needs the distance to it. This helper lets the listing name places instead. A string ending in a colon marks a place. A bare name becomes that place's two-byte address. A name after a tilde becomes the one-byte hop a branch needs. It walks the listing twice, because a place can be used before it is marked.
+
+```js
+function assemble(origin, listing) {
+  const places = {};
+  const bytes = [];
+  for (let pass = 0; pass < 2; pass++) {
+    bytes.length = 0;
+    for (const part of listing) {
+      const here = origin + bytes.length;
+      if (typeof part === "number") bytes.push(part);
+      else if (part.endsWith(":")) places[part.slice(0, -1)] = here;
+      else if (part.startsWith("~")) bytes.push((places[part.slice(1)] - (here + 1)) & 0xFF);
+      else bytes.push(places[part] & 0xFF, places[part] >> 8);
+    }
+  }
+  return { bytes, places };
+}
+```
+
+### The program
+
+The game keeps five bytes of state at the bottom of memory: the ball's position at `$00` and `$01`, its direction at `$02` and `$03`, and the buttons at `$04`. Its copy of the sprite list lives at `$0200`.
+
+Each line is the bytes of one instruction, with the instruction written beside it the way a 6502 programmer would.
+
+```js
+const demoProgram = assemble(0x8000, [
+  "reset:",
+    0x78,                    // SEI            no interrupts while we set up
+    0xD8,                    // CLD
+    0xA2, 0xFF,              // LDX #$FF
+    0x9A,                    // TXS            the pile starts at the top
+  "warmUp1:",
+    0x2C, 0x02, 0x20,        // BIT $2002      wait for the picture chip: it needs
+    0x10, "~warmUp1",        // BPL warmUp1    two frames after power-on
+  "warmUp2:",
+    0x2C, 0x02, 0x20,        // BIT $2002
+    0x10, "~warmUp2",        // BPL warmUp2
+
+    0xA9, 0xFF,              // LDA #$FF       park all 64 sprites below the screen
+    0xA2, 0x00,              // LDX #$00
+  "hideSprites:",
+    0x9D, 0x00, 0x02,        // STA $0200,X
+    0xE8,                    // INX
+    0xD0, "~hideSprites",    // BNE hideSprites
+
+    0xA9, 0x3F,              // LDA #$3F       point at the palette, $3F00
+    0x8D, 0x06, 0x20,        // STA $2006
+    0xA9, 0x00,              // LDA #$00
+    0x8D, 0x06, 0x20,        // STA $2006
+    0xA2, 0x00,              // LDX #$00
+  "copyPalette:",
+    0xBD, "palette",         // LDA palette,X
+    0x8D, 0x07, 0x20,        // STA $2007
+    0xE8,                    // INX
+    0xE0, 0x20,              // CPX #$20
+    0xD0, "~copyPalette",    // BNE copyPalette
+
+    0xA9, 0x20,              // LDA #$20       point at the first table, $2000
+    0x8D, 0x06, 0x20,        // STA $2006
+    0xA9, 0x00,              // LDA #$00
+    0x8D, 0x06, 0x20,        // STA $2006
+    0xA9, 0x01,              // LDA #$01       tile 1 is the brick
+    0xA0, 0x04,              // LDY #$04       4 × 240 = 960 tiles: one full screen
+  "nextQuarter:",
+    0xA2, 0xF0,              // LDX #$F0
+  "layBrick:",
+    0x8D, 0x07, 0x20,        // STA $2007
+    0xCA,                    // DEX
+    0xD0, "~layBrick",       // BNE layBrick
+    0x88,                    // DEY
+    0xD0, "~nextQuarter",    // BNE nextQuarter
+
+    0xA9, 0x80,              // LDA #$80       ball starts mid-screen
+    0x85, 0x00,              // STA $00
+    0x85, 0x01,              // STA $01
+    0xA9, 0x01,              // LDA #$01       moving right and down
+    0x85, 0x02,              // STA $02
+    0x85, 0x03,              // STA $03
+    0x8D, 0x15, 0x40,        // STA $4015      switch on the first pulse voice
+
+    0xA9, 0x00,              // LDA #$00       camera at the top left
+    0x8D, 0x05, 0x20,        // STA $2005
+    0x8D, 0x05, 0x20,        // STA $2005
+    0xA9, 0x1E,              // LDA #$1E       show background and sprites
+    0x8D, 0x01, 0x20,        // STA $2001
+    0xA9, 0x80,              // LDA #$80       ask for the NMI
+    0x8D, 0x00, 0x20,        // STA $2000
+  "forever:",
+    0x4C, "forever",         // JMP forever    everything else happens in the NMI
+
+  "everyFrame:",
+    0xA5, 0x01,              // LDA $01        write the ball into the sprite list
+    0x8D, 0x00, 0x02,        // STA $0200        its Y
+    0xA9, 0x02,              // LDA #$02
+    0x8D, 0x01, 0x02,        // STA $0201        tile 2 is the ball
+    0xA9, 0x00,              // LDA #$00
+    0x8D, 0x02, 0x02,        // STA $0202        palette 0, no flips
+    0x8D, 0x03, 0x20,        // STA $2003
+    0xA5, 0x00,              // LDA $00
+    0x8D, 0x03, 0x02,        // STA $0203        its X
+    0xA9, 0x02,              // LDA #$02       gulp page 2 into the picture chip
+    0x8D, 0x14, 0x40,        // STA $4014
+
+    0xA9, 0x01,              // LDA #$01       photograph the buttons
+    0x8D, 0x16, 0x40,        // STA $4016
+    0xA9, 0x00,              // LDA #$00
+    0x8D, 0x16, 0x40,        // STA $4016
+    0xA2, 0x08,              // LDX #$08       read all eight
+  "readButton:",
+    0xAD, 0x16, 0x40,        // LDA $4016
+    0x4A,                    // LSR A          the button drops into carry
+    0x26, 0x04,              // ROL $04        and is rolled into $04
+    0xCA,                    // DEX
+    0xD0, "~readButton",     // BNE readButton
+
+    0xA5, 0x04,              // LDA $04        now: A B Sel Start Up Down Left Right
+    0x4A,                    // LSR A          Right?
+    0x90, "~notRight",       // BCC notRight
+    0xA2, 0x01,              // LDX #$01
+    0x86, 0x02,              // STX $02
+  "notRight:",
+    0x4A,                    // LSR A          Left?
+    0x90, "~notLeft",        // BCC notLeft
+    0xA2, 0xFF,              // LDX #$FF
+    0x86, 0x02,              // STX $02
+  "notLeft:",
+    0x4A,                    // LSR A          Down?
+    0x90, "~notDown",        // BCC notDown
+    0xA2, 0x01,              // LDX #$01
+    0x86, 0x03,              // STX $03
+  "notDown:",
+    0x4A,                    // LSR A          Up?
+    0x90, "~notUp",          // BCC notUp
+    0xA2, 0xFF,              // LDX #$FF
+    0x86, 0x03,              // STX $03
+  "notUp:",
+    0x24, 0x04,              // BIT $04        A is the top bit
+    0x10, "~notA",           // BPL notA
+    0x20, "beep",            // JSR beep
+  "notA:",
+
+    0xA5, 0x00,              // LDA $00        move sideways
+    0x18,                    // CLC
+    0x65, 0x02,              // ADC $02
+    0x85, 0x00,              // STA $00
+    0xC9, 0x08,              // CMP #$08       hit the left wall?
+    0xB0, "~notLeftWall",    // BCS notLeftWall
+    0xA2, 0x01,              // LDX #$01
+    0x86, 0x02,              // STX $02
+    0x20, "beep",            // JSR beep
+  "notLeftWall:",
+    0xA5, 0x00,              // LDA $00
+    0xC9, 0xF0,              // CMP #$F0       hit the right wall?
+    0x90, "~notRightWall",   // BCC notRightWall
+    0xA2, 0xFF,              // LDX #$FF
+    0x86, 0x02,              // STX $02
+    0x20, "beep",            // JSR beep
+  "notRightWall:",
+
+    0xA5, 0x01,              // LDA $01        move up or down
+    0x18,                    // CLC
+    0x65, 0x03,              // ADC $03
+    0x85, 0x01,              // STA $01
+    0xC9, 0x10,              // CMP #$10       hit the ceiling?
+    0xB0, "~notCeiling",     // BCS notCeiling
+    0xA2, 0x01,              // LDX #$01
+    0x86, 0x03,              // STX $03
+    0x20, "beep",            // JSR beep
+  "notCeiling:",
+    0xA5, 0x01,              // LDA $01
+    0xC9, 0xD8,              // CMP #$D8       hit the floor?
+    0x90, "~notFloor",       // BCC notFloor
+    0xA2, 0xFF,              // LDX #$FF
+    0x86, 0x03,              // STX $03
+    0x20, "beep",            // JSR beep
+  "notFloor:",
+    0x40,                    // RTI            done until the next frame
+
+  "beep:",
+    0xA9, 0x84,              // LDA #$84       half-on square wave, fading
+    0x8D, 0x00, 0x40,        // STA $4000
+    0xA9, 0xC9,              // LDA #$C9       period 201: about 554 Hz, a C sharp
+    0x8D, 0x02, 0x40,        // STA $4002
+    0xA9, 0x08,              // LDA #$08
+    0x8D, 0x03, 0x40,        // STA $4003      strike the note
+    0x60,                    // RTS
+
+  "palette:",
+    0x0F, 0x07, 0x17, 0x27,  // background: black, dark mortar, brick, a lit edge
+    0x0F, 0x0F, 0x0F, 0x0F,
+    0x0F, 0x0F, 0x0F, 0x0F,
+    0x0F, 0x0F, 0x0F, 0x0F,
+    0x0F, 0x30, 0x21, 0x11,  // sprites: white and two blues
+    0x0F, 0x0F, 0x0F, 0x0F,
+    0x0F, 0x0F, 0x0F, 0x0F,
+    0x0F, 0x0F, 0x0F, 0x0F,
+]);
+```
+
+The shape is the shape of nearly every NES game. A reset routine sets the stage and then spins in a loop that does nothing. Sixty times a second the NMI arrives, and one step of the game happens: show the result of the last step, read the buttons, move things, return.
+
+### Building the file
+
+What is left is to put the pieces in the order §#header expects: sixteen bytes of header, 16K of program, 8K of pictures. The three interrupt addresses go in the last six bytes of the program, where the processor will look for them.
+
+```js
+function demoCartridge() {
+  const file = new Uint8Array(16 + 16384 + 8192);
+  file.set([0x4E, 0x45, 0x53, 0x1A, 1, 1, 0, 0]);          // "NES", one program bank, one picture bank, board 0
+  file.set(demoProgram.bytes, 16);
+
+  const { everyFrame, reset, forever } = demoProgram.places;
+  const vectors = [everyFrame, reset, forever];              // NMI, reset, IRQ
+  vectors.forEach((address, n) => {
+    file[16 + 0x3FFA + n * 2] = address & 0xFF;
+    file[16 + 0x3FFA + n * 2 + 1] = address >> 8;
+  });
+
+  file.set(demoTiles.flat(), 16 + 16384);
+  return file;
+}
+```
+
+The program is assembled for address `$8000`, but the vectors are fetched from `$FFFA`. Both work because a 16K program appears twice, as the `wrap` function arranged back in §#board.
+
+### Into the slot
+
+The last block of the book pushes the cartridge in and lets the clock run. This is the line that started the ball you have been watching since the first page.
+
+```js host
+insertCartridge(demoCartridge());
+playing = true;
+```
+
+## What this book leaves out
+
+A reader who wants to keep going should know exactly where the edges are.
+
+- **Unofficial instructions.** The 105 undefined opcodes are treated as pauses. A few late games and many homebrew programs use them.
+- **Changes in the middle of a line.** The picture is decided one whole line at a time. Games that rewrite the scroll or the palette part-way across a line, and games with very tight timing such as Battletoads, will show glitches.
+- **The fifth voice.** The sample channel is missing, so drum samples and speech are silent. The sound chip's own interrupt is missing too, and a few games use it for timing.
+- **Other boards.** Five kinds of cartridge are built. There were over two hundred.
+- **Colour tricks.** The mask register can tint the screen or turn it grey. Those bits are ignored.
+- **Saved games.** Battery memory works while the page is open and is forgotten when it closes.
+- **European consoles.** Only the 60 Hz machine is modelled.
+
+Each of these is a self-contained piece of work, and the structure of the book shows where it would go. The first belongs in "The fifty-six instructions". The second means replacing `drawLine` with something that advances dot by dot, which is the single biggest step from this emulator toward an exact one.
+
+## Colophon
+
+The source of this book is one Markdown file. A short script reads it and writes two things: this page, and a file called `nes.js` containing only the code blocks. Blocks marked *host* go into the page but not into `nes.js`, so the bare machine can be run and tested without a browser.
+
+The machine was tested against cartridges written by the NES development community for exactly this purpose.
+
+- The processor matches `nestest`, a log of a real console's registers, flags and cycle count after every instruction, for all 5,003 lines that cover the official instructions.
+- It passes the official-instruction and instruction-timing cartridges by Shay Green (blargg), which means every one of the 151 opcodes costs the right number of cycles.
+- The picture chip passes the eight sprite-zero tests that ask *whether* the hit happens, and fails the three that ask on *which dot* it happens. That is the line-at-a-time trade from "Sixty times a second", showing up exactly where it should.
+- The sprite overflow, vertical blank and note-length basics pass. Tests of finer timing, and tests that tick the line-counting board by hand, do not.
+
+It was also run against a dozen freely released homebrew programs on all five boards, including a vertical shooter with a split status bar on board 4.

@@ -1,0 +1,158 @@
+#!/usr/bin/env node
+// weave.js: turn the literate source into a book and a program.
+//
+//   node weave.js nes.lit.md
+//
+// writes  index.html  (the book, with the emulator running inside it)
+//    and  nes.js      (only the code blocks, for use without a browser)
+//
+// No dependencies. The Markdown understood here is the small subset the book uses:
+// headings, paragraphs, lists, tables, fenced code, raw HTML blocks, and inline
+// `code`, **bold**, *italic*. A fence opened with ```js is part of the emulator.
+// ```js host is part of the web page only. A trailing #name labels a block so that
+// prose can refer to it as §#name.
+
+const fs = require("fs");
+const path = require("path");
+
+const sourcePath = process.argv[2] || "nes.lit.md";
+const outDir = path.dirname(path.resolve(sourcePath));
+const source = fs.readFileSync(sourcePath, "utf8").replace(/\r\n/g, "\n").split("\n");
+
+// ---------- pass one: split the file into blocks ----------
+
+const blocks = [];
+for (let i = 0; i < source.length; ) {
+  const text = source[i];
+  if (text.trim() === "") { i++; continue; }
+
+  const fence = text.match(/^```(\w*)\s*(host)?\s*(?:#(\w+))?\s*$/);
+  if (fence) {
+    const body = [];
+    for (i++; i < source.length && !source[i].startsWith("```"); i++) body.push(source[i]);
+    i++;
+    blocks.push({ type: "code", language: fence[1], host: !!fence[2], label: fence[3], code: body.join("\n") });
+    continue;
+  }
+
+  const heading = text.match(/^(#{1,3}) (.*)$/);
+  if (heading) { blocks.push({ type: "heading", level: heading[1].length, text: heading[2] }); i++; continue; }
+
+  const gather = test => { const rows = []; while (i < source.length && test(source[i])) rows.push(source[i++]); return rows; };
+
+  if (text.startsWith("<")) blocks.push({ type: "html", html: gather(row => row.trim() !== "").join("\n") });
+  else if (text.startsWith("|")) blocks.push({ type: "table", rows: gather(row => row.startsWith("|")) });
+  else if (/^- /.test(text)) blocks.push({ type: "list", ordered: false, items: gather(row => /^- /.test(row)).map(row => row.slice(2)) });
+  else if (/^\d+\. /.test(text)) blocks.push({ type: "list", ordered: true, items: gather(row => /^\d+\. /.test(row)).map(row => row.replace(/^\d+\. /, "")) });
+  else blocks.push({ type: "paragraph", text: gather(row => row.trim() !== "" && !/^(```|#{1,3} |\||- |<)/.test(row)).join(" ") });
+}
+
+// ---------- number the code blocks and the chapters ----------
+
+const labels = {};
+let sectionNumber = 0, chapterNumber = 0;
+const chapters = [];
+for (const block of blocks) {
+  if (block.type === "code" && block.language === "js") {
+    block.number = ++sectionNumber;
+    if (block.label) labels[block.label] = block.number;
+  }
+  if (block.type === "heading" && block.level === 2) {
+    const unnumbered = /^(How to read|Appendix|Colophon|What this book leaves out)/.test(block.text);
+    block.chapter = unnumbered ? null : ++chapterNumber;
+    block.id = "ch-" + block.text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+    chapters.push(block);
+  }
+}
+
+// ---------- tangle ----------
+
+const machine = blocks.filter(b => b.type === "code" && b.language === "js" && !b.host).map(b => b.code).join("\n\n");
+const host = blocks.filter(b => b.type === "code" && b.language === "js" && b.host).map(b => b.code).join("\n\n");
+const everything = blocks.filter(b => b.type === "code" && b.language === "js").map(b => b.code).join("\n\n");
+
+const exportsLine = "\n\nif (typeof module !== \"undefined\") module.exports = { insertCartridge, pressReset, runFrame, step, hold, read, write, cpu, ppu, screen, samples, memory, instructions, demoCartridge, getBoard: () => board };\n";
+fs.writeFileSync(path.join(outDir, "nes.js"), "\"use strict\";\n// Tangled from " + path.basename(sourcePath) + ". Do not edit: edit the book.\n\n" + machine + exportsLine);
+
+// ---------- weave ----------
+
+const escape = text => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+function inline(text) {
+  return text.split(/(`[^`]+`)/).map(piece => {
+    if (piece.startsWith("`") && piece.endsWith("`") && piece.length > 2) return "<code>" + escape(piece.slice(1, -1)) + "</code>";
+    return escape(piece)
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+      .replace(/§#(\w+)/g, (_, name) => {
+        if (!(name in labels)) throw new Error("No block is labelled #" + name);
+        return "<a class=\"ref\" href=\"#s" + labels[name] + "\">§" + labels[name] + "</a>";
+      });
+  }).join("");
+}
+
+const keywords = new Set("const let var function return if else for while of in new throw try catch async await switch case break continue typeof".split(" "));
+function highlight(code) {
+  const token = /(\/\/[^\n]*)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|(\b0x[0-9A-Fa-f]+\b|\b\d+(?:\.\d+)?\b)|([A-Za-z_$][\w$]*)/g;
+  let out = "", last = 0, m;
+  while ((m = token.exec(code))) {
+    out += escape(code.slice(last, m.index));
+    last = token.lastIndex;
+    const [all, comment, string, number, word] = m;
+    if (comment) out += "<span class=\"c\">" + escape(all) + "</span>";
+    else if (string) out += "<span class=\"s\">" + escape(all) + "</span>";
+    else if (number) out += "<span class=\"n\">" + all + "</span>";
+    else if (keywords.has(word)) out += "<span class=\"k\">" + word + "</span>";
+    else out += escape(all);
+  }
+  return out + escape(code.slice(last));
+}
+
+let title = "", subtitle = "";
+const body = [];
+let chapterOpen = false;
+for (let n = 0; n < blocks.length; n++) {
+  const block = blocks[n];
+  if (block.type === "heading" && block.level === 1) { title = block.text; continue; }
+  if (!subtitle && block.type === "paragraph" && !chapterOpen && /^\*.*\*$/.test(block.text)) { subtitle = block.text.slice(1, -1); continue; }
+
+  if (block.type === "heading" && block.level === 2) {
+    if (chapterOpen) body.push("</section>");
+    chapterOpen = true;
+    const eyebrow = block.chapter ? "<span class=\"eyebrow\">Chapter " + block.chapter + "</span>" : "";
+    body.push("<section class=\"chapter\" id=\"" + block.id + "\">" + eyebrow + "<h2>" + inline(block.text) + "</h2>");
+  }
+  else if (block.type === "heading") body.push("<h3>" + inline(block.text) + "</h3>");
+  else if (block.type === "paragraph") body.push("<p>" + inline(block.text) + "</p>");
+  else if (block.type === "html") body.push(block.html);
+  else if (block.type === "list") {
+    const tag = block.ordered ? "ol" : "ul";
+    body.push("<" + tag + ">" + block.items.map(item => "<li>" + inline(item) + "</li>").join("") + "</" + tag + ">");
+  }
+  else if (block.type === "table") {
+    const cells = row => row.replace(/^\||\|$/g, "").split("|").map(cell => cell.trim());
+    const [head, , ...rest] = block.rows;
+    body.push("<div class=\"table\"><table><thead><tr>" + cells(head).map(c => "<th>" + inline(c) + "</th>").join("") + "</tr></thead><tbody>"
+      + rest.map(row => "<tr>" + cells(row).map(c => "<td>" + inline(c) + "</td>").join("") + "</tr>").join("") + "</tbody></table></div>");
+  }
+  else if (block.type === "code" && block.language === "js") {
+    body.push("<div class=\"chunk" + (block.host ? " host" : "") + "\" id=\"s" + block.number + "\"><a class=\"chunk-no\" href=\"#s" + block.number + "\">§" + block.number + (block.host ? "<span>host</span>" : "") + "</a><pre><code>" + highlight(block.code) + "</code></pre></div>");
+  }
+  else if (block.type === "code") body.push("<pre class=\"plain\"><code>" + escape(block.code) + "</code></pre>");
+}
+if (chapterOpen) body.push("</section>");
+
+const contents = chapters.map(c => "<li><a href=\"#" + c.id + "\"><span>" + (c.chapter || "") + "</span>" + inline(c.text) + "</a></li>").join("");
+const lineCount = machine.split("\n").filter(row => row.trim() !== "").length;
+
+const template = fs.readFileSync(path.join(__dirname, "template.html"), "utf8");
+const page = template
+  .split("{{title}}").join(escape(title))
+  .split("{{subtitle}}").join(inline(subtitle))
+  .replace("{{contents}}", () => contents)
+  .replace("{{stats}}", () => sectionNumber + " blocks of code · " + lineCount + " lines of machine")
+  .replace("{{body}}", () => body.join("\n"))
+  .replace("{{script}}", () => "(function () {\n\"use strict\";\n" + everything + "\n})();");
+fs.writeFileSync(path.join(outDir, "index.html"), page);
+
+console.log("wove index.html and tangled nes.js: " + sectionNumber + " blocks, " + lineCount + " lines of machine, " + chapters.length + " chapters");
