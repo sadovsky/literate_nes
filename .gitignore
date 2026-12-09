@@ -1,0 +1,6 @@
+index.html
+nes.js
+site/
+test/roms/
+node_modules/
+*.nes

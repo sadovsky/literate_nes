@@ -1,0 +1,19 @@
+name: Test the book
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Fetch the community test cartridges
+        run: npm run roms
+      - name: Weave, tangle and test
+        run: npm test

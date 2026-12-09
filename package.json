@@ -1,0 +1,13 @@
+{
+  "name": "literate-nes",
+  "version": "0.1.0",
+  "private": true,
+  "description": "A Nintendo Entertainment System emulator written as a book: one Markdown file that weaves into a web page and tangles into a program.",
+  "scripts": {
+    "build": "node weave.js nes.lit.md",
+    "site": "node weave.js nes.lit.md && mkdir -p site && cp index.html site/",
+    "roms": "node scripts/fetch-roms.js",
+    "test": "node --test test/machine.test.js"
+  },
+  "engines": { "node": ">=20" }
+}

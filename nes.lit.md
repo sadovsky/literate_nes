@@ -380,7 +380,7 @@ function teachBranch(name, opcode, test) { instructions[opcode] = { name, kind: 
 
 The opcode numbers look random and are not. The designers laid them out in a grid, so that for the eight most important instructions the mode can be read straight off the low bits. One function captures the pattern, and a second does the same for the shifts.
 
-```js
+```js #grid
 function eightWays(base) {
   return { izx: base + 0x01, zp: base + 0x05, imm: base + 0x09, abs: base + 0x0D,
            izy: base + 0x11, zpx: base + 0x15, aby: base + 0x19, abx: base + 0x1D };
@@ -552,14 +552,14 @@ const cost = {
 };
 ```
 
-```js
+```js #step
 function step() {
   cpu.stolenCycles = 0;
   if (cpu.nmiWaiting) { cpu.nmiWaiting = false; interrupt(0xFFFA, false); return 7; }
   if (board.wantsInterrupt && !cpu.interruptsOff) { interrupt(0xFFFE, false); return 7; }
 
   const instruction = instructions[next()];
-  if (!instruction) return 2;                       // not one of the 56: treat it as a pause
+  if (!instruction) return 2;                       // nobody taught us this one: treat it as a pause
   const { kind, mode, run } = instruction;
   pageCrossed = false;
   let cycles;
@@ -600,9 +600,142 @@ The mode named `acc` is for shifts that work on the A register directly. It has 
 
 A modify instruction writes twice: the untouched value, then the changed one. The first write is a side effect of how the chip shuffles data internally and is usually harmless. But one family of cartridges can tell the two writes apart, and some games count on it, so we keep it.
 
-The 105 opcode bytes that are not official instructions do strange and occasionally useful things on a real chip. A handful of games use them. This book treats them all as a two-cycle pause, which is wrong, and is the first entry in the list of shortcuts at the end.
+The 105 opcode bytes that are not official instructions do strange and occasionally useful things on a real chip. A handful of games use them. For the moment `step` treats them all as a two-cycle pause. The next chapter teaches it what they really do.
 
-The processor is finished. It can run any 6502 program ever written. It just has nothing to look at yet.
+## The instructions nobody wrote down
+
+An opcode is one byte, so there are 256 of them, and the last two chapters filled 151. The other 105 were never designed. But a chip cannot leave a blank: whatever byte arrives, the wires inside do *something*. What they do was not in the manual, was worked out by curious programmers within a few years, and has been relied on ever since. Puzznic uses one. So does the test cartridge this book is checked against.
+
+They are not random, and the reason is the grid from §#grid. Look at the lowest two bits of an opcode. Every instruction made with `eightWays` ends in the bits `01`: that column of the grid is the *accumulator group*. Every instruction made with `fiveWays` ends in `10`: the *shift group*. No official instruction ends in `11`.
+
+The chip decides what to do by matching the opcode against about 130 patterns, and to save space most patterns do not look at every bit. An opcode ending in `11` matches the patterns for `01` and the patterns for `10` at once. So the chip does both jobs, one after the other, with the same byte of memory.
+
+| Row | Shift group does | Accumulator group does | Together |
+|---|---|---|---|
+| `$00` | `ASL`: shift left | `ORA`: or into A | `SLO` |
+| `$20` | `ROL`: rotate left | `AND`: and into A | `RLA` |
+| `$40` | `LSR`: shift right | `EOR`: flip bits of A | `SRE` |
+| `$60` | `ROR`: rotate right | `ADC`: add to A | `RRA` |
+| `$C0` | `DEC`: count down | `CMP`: compare with A | `DCP` |
+| `$E0` | `INC`: count up | `SBC`: subtract from A | `ISC` |
+
+The names on the right were made up later by the people who found them. Each is a modify instruction with a read instruction riding on its result, so we can build all six out of parts we already have.
+
+```js #unofficial
+function sevenWays(base) {
+  return { izx: base + 0x03, zp: base + 0x07, abs: base + 0x0F,
+           izy: base + 0x13, zpx: base + 0x17, aby: base + 0x1B, abx: base + 0x1F };
+}
+Object.assign(cost.modify, { aby: 7, izx: 8, izy: 8 });
+
+function official(name) { return instructions.find(entry => entry && entry.name === name).run; }
+
+function both(shiftName, accumulatorName) {
+  const change = official(shiftName), use = official(accumulatorName);
+  return value => { const changed = change(value); use(changed); return changed; };
+}
+
+teach("SLO", "modify", sevenWays(0x00), both("ASL", "ORA"));
+teach("RLA", "modify", sevenWays(0x20), both("ROL", "AND"));
+teach("SRE", "modify", sevenWays(0x40), both("LSR", "EOR"));
+teach("RRA", "modify", sevenWays(0x60), both("ROR", "ADC"));
+teach("DCP", "modify", sevenWays(0xC0), both("DEC", "CMP"));
+teach("ISC", "modify", sevenWays(0xE0), both("INC", "SBC"));
+```
+
+The accumulator group brings its addressing modes along, so these can modify memory in three ways no official modify instruction can. They need a price, and the rule from "One step" still holds: two cycles more than a write in the same mode.
+
+Two of them are useful enough that a programmer might want them on purpose. `DCP` counts a byte down and compares it with A in one instruction, which is a loop counter and its test. `ISC` is the same idea going up.
+
+### The two rows in the middle
+
+Rows `$80` and `$A0` hold the stores and the loads, and the same doubling happens there. In row `$A0` the chip loads A and loads X from the same byte. That is `LAX`, and it is the one unofficial instruction nobody would call a bug: Super Cars uses it to save a byte.
+
+In row `$80` the chip tries to store A and store X at once. Both registers push their bits onto the same eight wires. Inside this chip a wire that anyone pulls to 0 reads as 0, so what gets stored is the bits that are 1 in both: A *and* X.
+
+```js
+teach("LAX", "read", { izx: 0xA3, zp: 0xA7, abs: 0xAF, izy: 0xB3, zpy: 0xB7, aby: 0xBF }, value => { cpu.a = cpu.x = noting(value); });
+teach("SAX", "write", { izx: 0x83, zp: 0x87, abs: 0x8F, zpy: 0x97 }, () => cpu.a & cpu.x);
+```
+
+### Pauses of every length
+
+Twenty-seven of the blanks do nothing at all, in several sizes. Some are one byte long, like the real `NOP`. The others go through the whole business of finding an address and reading from it, and then throw the byte away. Those are two or three bytes long and take as long as a load would.
+
+```js
+for (const opcode of [0x1A, 0x3A, 0x5A, 0x7A, 0xDA, 0xFA]) teachSimple("NOP", opcode, 2, () => {});
+
+const pauses = {
+  imm: [0x80, 0x82, 0x89, 0xC2, 0xE2],
+  zp:  [0x04, 0x44, 0x64],
+  zpx: [0x14, 0x34, 0x54, 0x74, 0xD4, 0xF4],
+  abs: [0x0C],
+  abx: [0x1C, 0x3C, 0x5C, 0x7C, 0xDC, 0xFC],
+};
+for (const mode in pauses)
+  for (const opcode of pauses[mode]) teach("NOP", "read", { [mode]: opcode }, () => {});
+```
+
+We teach them as read instructions and the read really happens. That matters more than it looks. Reading `$2002` changes the picture chip, as "Reading back" will show, so a three-byte pause aimed at a mailbox is not a pause.
+
+### Arithmetic with the next byte
+
+Column `$0B` is the same doubling again, squeezed into the one mode where a modify instruction has nothing to modify: the data is the next byte of the program. What comes out is a set of small arithmetic tricks on A.
+
+```js
+teach("ANC", "read", { imm: 0x0B }, value => { cpu.a = noting(cpu.a & value); cpu.carry = cpu.negative; });
+instructions[0x2B] = instructions[0x0B];
+
+teach("ALR", "read", { imm: 0x4B }, value => { cpu.a = official("LSR")(cpu.a & value); });
+teach("ARR", "read", { imm: 0x6B }, value => {
+  cpu.a = noting(((cpu.a & value) >> 1) | (cpu.carry ? 0x80 : 0));
+  cpu.carry = (cpu.a & 0x40) !== 0;
+  cpu.overflow = (((cpu.a >> 6) ^ (cpu.a >> 5)) & 1) === 1;
+});
+teach("AXS", "read", { imm: 0xCB }, value => {
+  const overlap = cpu.a & cpu.x;
+  compare(overlap, value);
+  cpu.x = (overlap - value) & 0xFF;
+});
+teach("LAX", "read", { imm: 0xAB }, value => { cpu.a = cpu.x = noting(value); });
+teach("SBC", "read", { imm: 0xEB }, official("SBC"));
+```
+
+`ANC` is an `AND` that also copies the top bit of the answer into carry. `ALR` is an `AND` followed by a shift right. `ARR` is an `AND` followed by a rotate right, with the flags left in the state the adder's wiring happened to leave them. `AXS` subtracts from the overlap of A and X without borrowing, and is the only way to take more than one from X in a single instruction. The last line is a plain copy of `SBC` that turns up at a second address.
+
+### The ones that depend on the weather
+
+Seven of the blanks are unstable. Two circuits fight over the same wires, and which one wins depends on the temperature of the chip and on which factory made it. No sensible program uses them. They still take a definite amount of time, and for each there is an answer that most consoles give most of the time, so we teach them that.
+
+Five of the seven try to store a register *and* the high byte of the address they are storing to. Wires at 0 win again, with one twist: what comes out is the register, and-ed with the high byte *plus one*. And when adding the index carries into the high byte, the fight spills onto the address wires too, and the byte lands on a page numbered by the value being stored.
+
+```js
+function teachTangle(name, opcode, mode, cycles, index, value) {
+  teachSimple(name, opcode, cycles, () => {
+    const address = addressOf[mode]();
+    const highByte = ((address - index()) >> 8) & 0xFF;
+    const stored = value() & (highByte + 1);
+    write(pageCrossed ? (stored << 8) | (address & 0xFF) : address, stored);
+  });
+}
+teachTangle("SHY", 0x9C, "abx", 5, () => cpu.x, () => cpu.y);
+teachTangle("SHX", 0x9E, "aby", 5, () => cpu.y, () => cpu.x);
+teachTangle("SHA", 0x9F, "aby", 5, () => cpu.y, () => cpu.a & cpu.x);
+teachTangle("SHA", 0x93, "izy", 6, () => cpu.y, () => cpu.a & cpu.x);
+teachTangle("TAS", 0x9B, "aby", 5, () => cpu.y, () => (cpu.sp = cpu.a & cpu.x));
+
+teach("LAS", "read", { aby: 0xBB }, value => { cpu.a = cpu.x = cpu.sp = noting(value & cpu.sp); });
+teach("XAA", "read", { imm: 0x8B }, value => { cpu.a = noting(cpu.x & value); });
+```
+
+### The twelve that stop the clock
+
+That leaves twelve opcodes: the eight that end in 2 from `$02` to `$72`, and `$92`, `$B2`, `$D2` and `$F2`. These jam the chip. Its internal sequencer walks into a state with no way out, the address wires freeze, and nothing but the reset button brings it back. A game that reaches one has crashed.
+
+We do not model the jam. `step` in §#step treats any byte it was not taught as a two-cycle pause and carries on, which is kinder than the hardware and makes no difference to a game that works.
+
+Now the processor is finished. It can run any 6502 program ever written, including the ones that should not work. It just has nothing to look at yet.
+
 ## How pictures are stored
 
 The NES cannot store a photograph. A full screen is 256 × 240 pixels, and the console does not have the memory to hold one. So the picture is built from parts, the way a mosaic is.
@@ -1079,6 +1212,7 @@ Here is the trade this book makes, stated plainly. We draw line *y* in one go, *
 The little interruption at dot 260 of each line is for one kind of cartridge, which counts lines by spying on the picture chip. It gets its turn in "Bigger cartridges".
 
 On the last line, the up-and-down half of the camera is copied from `nextCamera`. With that, the camera is back at the top of whatever the game wants to show, and the next frame begins.
+
 ## Eight buttons, one wire
 
 A controller has eight buttons and the console reads them through a single data wire. Inside the controller is a shift register: a row of eight one-bit cells. When the game pulses the *latch* line, all eight buttons are photographed into the cells at once. After that, each read hands over the bit in the first cell and shuffles the rest along. Eight reads, eight buttons, always in the same order: A, B, Select, Start, Up, Down, Left, Right.
@@ -1909,7 +2043,7 @@ playing = true;
 
 A reader who wants to keep going should know exactly where the edges are.
 
-- **Unofficial instructions.** The 105 undefined opcodes are treated as pauses. A few late games and many homebrew programs use them.
+- **The jam.** The twelve opcodes that freeze a real processor are treated as pauses, and the seven unstable ones always give their most common answer.
 - **Changes in the middle of a line.** The picture is decided one whole line at a time. Games that rewrite the scroll or the palette part-way across a line, and games with very tight timing such as Battletoads, will show glitches.
 - **The fifth voice.** The sample channel is missing, so drum samples and speech are silent. The sound chip's own interrupt is missing too, and a few games use it for timing.
 - **Other boards.** Five kinds of cartridge are built. There were over two hundred.
@@ -1917,16 +2051,18 @@ A reader who wants to keep going should know exactly where the edges are.
 - **Saved games.** Battery memory works while the page is open and is forgotten when it closes.
 - **European consoles.** Only the 60 Hz machine is modelled.
 
-Each of these is a self-contained piece of work, and the structure of the book shows where it would go. The first belongs in "The fifty-six instructions". The second means replacing `drawLine` with something that advances dot by dot, which is the single biggest step from this emulator toward an exact one.
+Each of these is a self-contained piece of work, and the structure of the book shows where it would go. The second means replacing `drawLine` with something that advances dot by dot, which is the single biggest step from this emulator toward an exact one.
 
 ## Colophon
 
 The source of this book is one Markdown file. A short script reads it and writes two things: this page, and a file called `nes.js` containing only the code blocks. Blocks marked *host* go into the page but not into `nes.js`, so the bare machine can be run and tested without a browser.
 
-The machine was tested against cartridges written by the NES development community for exactly this purpose.
+The source, the script and the tests are at [github.com/sadovsky/literate_nes](https://github.com/sadovsky/literate_nes).
 
-- The processor matches `nestest`, a log of a real console's registers, flags and cycle count after every instruction, for all 5,003 lines that cover the official instructions.
-- It passes the official-instruction and instruction-timing cartridges by Shay Green (blargg), which means every one of the 151 opcodes costs the right number of cycles.
+The machine is tested against cartridges written by the NES development community for exactly this purpose. Every claim below is a test that runs each time the book changes.
+
+- The processor matches `nestest`, a log of a real console's registers, flags and cycle count before every instruction, for all 8,991 lines: the official instructions and then the unofficial ones.
+- It passes the instruction and instruction-timing cartridges by Shay Green (blargg), which means every opcode that does not jam the chip gives the right answer and costs the right number of cycles.
 - The picture chip passes the eight sprite-zero tests that ask *whether* the hit happens, and fails the three that ask on *which dot* it happens. That is the line-at-a-time trade from "Sixty times a second", showing up exactly where it should.
 - The sprite overflow, vertical blank and note-length basics pass. Tests of finer timing, and tests that tick the line-counting board by hand, do not.
 

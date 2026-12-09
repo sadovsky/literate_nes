@@ -8,7 +8,7 @@
 //
 // No dependencies. The Markdown understood here is the small subset the book uses:
 // headings, paragraphs, lists, tables, fenced code, raw HTML blocks, and inline
-// `code`, **bold**, *italic*. A fence opened with ```js is part of the emulator.
+// `code`, **bold**, *italic*, [links](https://...). A fence opened with ```js is part of the emulator.
 // ```js host is part of the web page only. A trailing #name labels a block so that
 // prose can refer to it as §#name.
 
@@ -84,6 +84,7 @@ function inline(text) {
     return escape(piece)
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
       .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+      .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, "<a href=\"$2\">$1</a>")
       .replace(/§#(\w+)/g, (_, name) => {
         if (!(name in labels)) throw new Error("No block is labelled #" + name);
         return "<a class=\"ref\" href=\"#s" + labels[name] + "\">§" + labels[name] + "</a>";
