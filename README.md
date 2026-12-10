@@ -89,3 +89,7 @@ from known gap to pass.
 Test cartridges are by kevtris (`nestest`) and Shay Green (blargg), fetched from
 [christopherpow/nes-test-roms](https://github.com/christopherpow/nes-test-roms). The idea of
 weave and tangle is Donald Knuth's.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE). The test cartridges are not part of this repository and belong to their authors.
