@@ -72,6 +72,18 @@ nav.contents span { font: 500 0.8rem/1.7 var(--mono); color: var(--muted); }
   .console { position: sticky; top: 1.25rem; grid-column: 2; grid-row: 1; align-self: start; margin: 0; max-height: calc(100vh - 2.5rem); overflow: auto; }
 }
 
+/* reading wide: the console put away */
+.console-label button, #showConsole { font: 500 0.72rem/1 var(--mono); color: var(--ink); background: var(--paper); border: 1px solid var(--ink); border-radius: 4px; padding: 0.4rem 0.55rem; cursor: pointer; }
+.console-label button { margin-left: auto; letter-spacing: 0; text-transform: none; }
+.console-label button:hover, #showConsole:hover { border-color: var(--accent); color: var(--accent); }
+#showConsole { display: none; position: fixed; top: 0.75rem; right: 0.75rem; z-index: 2; }
+.wide #showConsole { display: block; }
+.wide .console { display: none; }
+.wide .page { grid-template-columns: minmax(0, 1fr); max-width: 70rem; }
+.wide .book { max-width: none; }
+.wide .book > header, .wide .chapter > p, .wide .chapter > ul, .wide .chapter > ol, .wide .chapter > h2, .wide .chapter > h3, .wide .chapter > .eyebrow, .wide nav.contents, .wide figcaption { max-width: 54rem; }
+.wide .table, .wide figure { max-width: 60rem; }
+
 /* chapters */
 .chapter { margin-top: 4.5rem; display: flow-root; }
 .eyebrow { display: block; font: 600 0.95rem/1 var(--display); letter-spacing: 0.14em; text-transform: uppercase; color: var(--accent); }
@@ -120,7 +132,7 @@ figcaption { font-size: 0.92rem; font-style: italic; color: var(--muted); margin
 
 @media (max-width: 34rem) { body { font-size: 1.05rem; } nav.contents ol { columns: 1; } h2 { font-size: 2.1rem; } }
 @media print {
-  .controls, .keys, .keys-lead, #note { display: none; }
+  .controls, .keys, .keys-lead, #note, #showConsole, #hideConsole { display: none; }
   .page { display: block; padding: 0; } .console { max-width: 16rem; break-inside: avoid; }
   .chunk, figure, table { break-inside: avoid; } pre { white-space: pre-wrap; font-size: 0.68rem; }
   .chapter { break-before: page; margin-top: 0; }
@@ -128,9 +140,10 @@ figcaption { font-size: 0.92rem; font-style: italic; color: var(--muted); margin
 </style>
 </head>
 <body>
+<button type="button" id="showConsole" title="Bring the console back">Show console</button>
 <div class="page">
   <aside class="console" aria-label="The emulator described by this book">
-    <div class="console-label">Running from the code on this page</div>
+    <div class="console-label">Running from the code on this page<button type="button" id="hideConsole" title="Put the console away and read at full width">Hide</button></div>
     <canvas id="screen" width="256" height="240" tabindex="0" aria-label="NES screen. Click, then use the arrow keys, X, Z, Enter and Shift."></canvas>
     <p id="note">Playing the cartridge built in the appendix</p>
     <div class="controls">
@@ -179,6 +192,24 @@ figcaption { font-size: 0.92rem; font-style: italic; color: var(--muted); margin
 {{body}}
   </main>
 </div>
+<script>
+(function () {
+  const pause = document.getElementById("pause");
+  let pausedByUs = false;
+  function setWide(wide) {
+    document.body.classList.toggle("wide", wide);
+    try { localStorage.setItem("literate-nes:wide", wide ? "1" : ""); } catch (refused) {}
+    const running = pause.textContent === "Pause";
+    if (wide && running) { pause.click(); pausedByUs = true; }          // no sense running a machine nobody can see
+    else if (!wide && pausedByUs && !running) { pause.click(); pausedByUs = false; }
+  }
+  document.getElementById("hideConsole").addEventListener("click", () => setWide(true));
+  document.getElementById("showConsole").addEventListener("click", () => setWide(false));
+  let remembered = "";
+  try { remembered = localStorage.getItem("literate-nes:wide") || ""; } catch (refused) {}
+  if (remembered) addEventListener("load", () => setWide(true));
+})();
+</script>
 <script>
 {{script}}
 </script>
