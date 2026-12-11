@@ -72,6 +72,27 @@ test("a board the book has not built is refused by name", () => {
   assert.throws(() => nes.insertCartridge(file), /board 5/);
 });
 
+test("the mask byte can drain the colour or tint the picture", () => {
+  const nes = freshMachine();
+  nes.insertCartridge(nes.demoCartridge());
+  for (let frame = 0; frame < 5; frame++) nes.runFrame();
+  const channels = colour => [colour & 0xFF, (colour >> 8) & 0xFF, (colour >> 16) & 0xFF];
+  const plain = channels(nes.screen[100 * 256 + 100]);
+  assert.ok(Math.abs(plain[0] - plain[2]) > 20, "the brick should be a colour to begin with");
+
+  nes.write(0x2001, 0x1F);                                          // grey
+  nes.runFrame(); nes.runFrame();
+  for (const colour of new Set(nes.screen)) {
+    const [red, green, blue] = channels(colour);
+    assert.ok(Math.abs(red - green) <= 1 && Math.abs(green - blue) <= 1, "not grey: " + [red, green, blue]);
+  }
+
+  nes.write(0x2001, 0x9E);                                          // tint blue
+  nes.runFrame(); nes.runFrame();
+  const tinted = channels(nes.screen[100 * 256 + 100]);
+  assert.deepStrictEqual(tinted, [Math.floor(plain[0] * 0.75), Math.floor(plain[1] * 0.75), plain[2]]);
+});
+
 // A cartridge made for the test: every 8K of program is filled with its own bank
 // number, and every 1K of pictures likewise, so a read says which bank is showing.
 function numberedCartridge(boardNumber, programBanks, pictureBanks) {

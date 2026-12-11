@@ -10,7 +10,7 @@ The page you are looking at was produced from one text file. A short script walk
 
 Each block has a number in the margin, like §12, so one part of the book can point at another.
 
-Three blocks have a dashed edge. They are first versions: the simple way to do something, written out because the simple way is the one to understand first. A later chapter replaces each of them with a better one, and the margin says which. The first version stays in the book and is left out of the emulator. Those three are the only exceptions to "glued end to end".
+Four blocks have a dashed edge. They are first versions: the simple way to do something, written out because the simple way is the one to understand first. A later chapter replaces each of them with a better one, and the margin says which. The first version stays in the book and is left out of the emulator. Those four are the only exceptions to "glued end to end".
 
 The emulator is written in JavaScript so the book can run itself in your browser. You do not need to know JavaScript well. You need to know what a function, an array and an `if` are. Numbers that start with `0x` are hexadecimal; the prose writes the same numbers the way NES programmers do, with a dollar sign, so `0x2002` in code is `$2002` in a sentence.
 
@@ -852,6 +852,12 @@ const colours = Uint32Array.from(television, rgb => 0xFF000000 | ((rgb & 0xFF) <
 const screen = new Uint32Array(256 * 240);
 ```
 
+One small function turns a palette slot into a colour for the screen: look in the slot for a colour number, look that number up in the table.
+
+```js #colour
+function colourOf(slot) { return colours[ppu.palette[slot]]; }
+```
+
 ## The eight mailboxes
 
 The processor and the picture chip share nothing but eight addresses, `$2000` to `$2007`. Everything a game ever shows on screen was arranged by writing bytes to these.
@@ -1006,7 +1012,7 @@ function drawLine(y) {
     moveCameraDown();
   }
   if (zeroHitAt >= 0) ppu.status |= 0x40;
-  for (let x = 0; x < 256; x++) screen[y * 256 + x] = colours[ppu.palette[line[x]]];
+  for (let x = 0; x < 256; x++) screen[y * 256 + x] = colourOf(line[x]);
 }
 ```
 
@@ -1790,7 +1796,7 @@ function composeLine(y) {
 
 function showDot(x, y) {
   if (lineIsStale) { composeLine(y); lineIsStale = false; }
-  screen[y * 256 + x] = colours[ppu.palette[line[x]]];
+  screen[y * 256 + x] = colourOf(line[x]);
   if (x === zeroHitAt) ppu.status |= 0x40;
 }
 ```
@@ -1968,7 +1974,7 @@ This board was made for one game, Punch-Out!!, and it does something no other bo
 
 The boxers in Punch-Out!! are enormous, far too big to be sprites, so they are drawn as background. But a background can use only the 256 tiles of one sheet, and a boxer plus the ring plus the crowd needs more than that. The game wants one sheet for the top of the screen and a different one lower down. Board 4 would do it with its line counter and an interrupt. Board 9 is older and has no counter. It has something stranger.
 
-The board watches the picture chip's address wires, as board 4 does. But it is not counting. It is waiting for the chip to fetch one of two particular tiles, number `$FD` or number `$FE`. When the chip fetches one of them, the board swaps the sheet, by itself, in the middle of the line. The game puts tile `$FD` or `$FE` into the table at the left edge of the screen wherever it wants the sheets to change. Both tiles are blank. They are not pictures. They are instructions to the cartridge, written into the picture.
+The board watches the picture chip's address wires, as board 4 does. But it is not counting. It is waiting for the chip to fetch one of two particular tiles, number `$FD` or number `$FE`. When the chip fetches one of them, the board swaps the sheet, by itself, in the middle of the line. The game puts tile `$FD` or `$FE` into the table at the left edge of the screen wherever it wants the sheets to change. They are not there to be looked at. They are instructions to the cartridge, written into the picture.
 
 ```js
 boards[9] = function (board) {
@@ -1997,8 +2003,8 @@ boards[9] = function (board) {
   board.ppuRead = address => {
     const value = plainRead.call(board, address);
     const tile = (address >> 4) & 0xFF, half = address >> 12;
-    const isLastRow = half === 1 ? (address & 8) !== 0 : (address & 0xF) === 8;
-    if ((tile === 0xFD || tile === 0xFE) && isLastRow) { latch[half] = tile - 0xFD; apply(); }
+    const isTrigger = half === 1 ? (address & 8) !== 0 : (address & 0xF) === 8;
+    if ((tile === 0xFD || tile === 0xFE) && isTrigger) { latch[half] = tile - 0xFD; apply(); }
     return value;
   };
 
@@ -2009,6 +2015,45 @@ boards[9] = function (board) {
 The swap happens *after* the byte is read, so the magic tile itself is drawn from the old sheet, and the tiles to its right come from the new one. This works here because `drawBackground` reads tiles in the same order the chip does, left to right, and because board 9 is asked for every byte through `ppuRead`, exactly as the real board sees every fetch on its wires.
 
 The program side is ordinary, with one oddity: only the first 8K window moves. The other three are pinned to the last three banks.
+
+## Tint and grey
+
+The mask byte at `$2001` has eight switches and the book has used four of them: show the background, show the sprites, and the two that hide the left edge. The other four change colour. They are the only way a game can alter the whole picture with a single write.
+
+| Bit of `$2001` | What it does |
+|---|---|
+| 0 | Grey: every colour loses its hue |
+| 5 | Tint red: green and blue are dimmed |
+| 6 | Tint green: red and blue are dimmed |
+| 7 | Tint blue: red and green are dimmed |
+
+Both come from how the chip makes a television signal. It does not send red, green and blue. It sends a brightness, and on top of that a wave whose timing against a reference says which hue. The sixteen columns of the colour table in "The palette" are sixteen timings.
+
+The grey switch forces the low four bits of the colour number to zero. That lands every colour in column 0, the column with no wave on it, so what is left is the brightness alone: one of four greys.
+
+The tint switches each pick a third of the wave's cycle and pull the signal down for that third. A television reads that as *less* of the two primaries that live there. So "tint red" does not add red. It takes away green and blue, and the picture gets darker as well as redder. Switch on all three and nothing is tinted: the whole picture just dims, which games use for a fade or for a pause screen.
+
+We do not model the wave. We keep eight copies of the colour table, one for each combination of the three tints, with the right primaries dimmed by a quarter.
+
+```js replaces #colour
+const tints = [];
+for (let tint = 0; tint < 8; tint++) {
+  const red = tint & 6 ? 0.75 : 1, green = tint & 5 ? 0.75 : 1, blue = tint & 3 ? 0.75 : 1;
+  tints.push(Uint32Array.from(television, rgb =>
+    0xFF000000 | (((rgb & 0xFF) * blue) << 16) | ((((rgb >> 8) & 0xFF) * green) << 8) | ((rgb >> 16) * red)));
+}
+
+function colourOf(slot) {
+  const keep = ppu.mask & 0x01 ? 0x30 : 0x3F;
+  return tints[ppu.mask >> 5][ppu.palette[slot] & keep];
+}
+```
+
+`tint & 6` asks whether green or blue is being tinted, which are the two cases in which red is dimmed. The other two tests are the same question for the other two primaries.
+
+Because `colourOf` is asked afresh for every dot in `showDot`, a game can change the tint part-way down the screen and it takes hold on the very dot. The classic use is water: tint blue from a certain line down, and everything below it is under the surface, sprites and all, at no cost in palettes.
+
+European consoles wire the red and green switches the other way round. "Fifty hertz" deals with that.
 
 ## Turning it on
 
