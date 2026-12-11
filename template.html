@@ -80,7 +80,11 @@ a.ref { font-family: var(--mono); font-size: 0.84em; white-space: nowrap; }
 
 .chunk { position: relative; margin: 1.3rem 0 1.5rem; border-left: 3px solid var(--ink); background: var(--panel); border-radius: 0 4px 4px 0; }
 .chunk.host { border-left-color: var(--blue); }
-.chunk-no { position: absolute; top: 0; right: 0; font: 500 0.7rem/1 var(--mono); color: var(--muted); text-decoration: none; padding: 0.45rem 0.6rem; }
+.chunk.replaced { border-left: 3px dashed var(--muted); }
+.chunk-margin { position: absolute; top: 0; right: 0; display: flex; font: 500 0.7rem/1 var(--mono); }
+.chunk-no, .chunk-fate { color: var(--muted); text-decoration: none; padding: 0.45rem 0.6rem; }
+.chunk-fate { color: var(--accent); padding-right: 0.2rem; }
+.chunk-fate:hover { text-decoration: underline; }
 .chunk-no span { margin-left: 0.5rem; color: var(--blue); text-transform: uppercase; letter-spacing: 0.08em; }
 .chunk-no:hover { color: var(--accent); }
 pre { margin: 0; padding: 1.5rem 1rem 0.9rem; overflow-x: auto; font: 400 0.8rem/1.55 var(--mono); tab-size: 2; }

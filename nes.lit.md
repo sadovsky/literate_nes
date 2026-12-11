@@ -223,7 +223,7 @@ const cpu = {
 };
 ```
 
-The last three entries are ours, not the chip's. `nmiWaiting` is how the picture chip taps the processor on the shoulder. `stolenCycles` is time taken from the processor by other hardware. `clock` counts every cycle since power-on. All three come up later.
+The last three entries are ours, not the chip's. `nmiWaiting` is how the picture chip taps the processor on the shoulder. `stolenCycles` is time taken from the processor by other hardware, which it pays back before its next instruction. `clock` counts every cycle since power-on. All three come up later.
 
 ### Waking up
 
@@ -538,7 +538,7 @@ That is all fifty-six.
 
 ## One step
 
-Now the heartbeat. `step` runs exactly one instruction and reports how many clock ticks, or *cycles*, it took.
+Now the heartbeat. `step` runs exactly one instruction, moves `cpu.clock` forward by the number of clock ticks, or *cycles*, that it took, and reports that number.
 
 Timing is not decoration. The picture chip runs alongside the processor at a fixed ratio of three to one, and games are written against that ratio. A game that waits "about a third of a line" before changing the scroll is counting cycles. If our instructions cost the wrong amount, the status bar tears.
 
@@ -554,47 +554,55 @@ const cost = {
 
 ```js #step
 function step() {
-  cpu.stolenCycles = 0;
-  if (cpu.nmiWaiting) { cpu.nmiWaiting = false; interrupt(0xFFFA, false); return 7; }
-  if (board.wantsInterrupt && !cpu.interruptsOff) { interrupt(0xFFFE, false); return 7; }
+  const started = cpu.clock;
+  if (cpu.stolenCycles > 0) { cpu.clock += cpu.stolenCycles; cpu.stolenCycles = 0; return cpu.clock - started; }
+  if (cpu.nmiWaiting) { cpu.nmiWaiting = false; interrupt(0xFFFA, false); cpu.clock += 7; return 7; }
+  if ((board.wantsInterrupt || soundWantsInterrupt()) && !cpu.interruptsOff) { interrupt(0xFFFE, false); cpu.clock += 7; return 7; }
 
   const instruction = instructions[next()];
-  if (!instruction) return 2;                       // nobody taught us this one: treat it as a pause
+  if (!instruction) { cpu.clock += 2; return 2; }   // nobody taught us this one: treat it as a pause
   const { kind, mode, run } = instruction;
   pageCrossed = false;
-  let cycles;
 
   if (kind === "read") {
-    run(read(addressOf[mode]()));
-    cycles = cost.read[mode] + (pageCrossed ? 1 : 0);
+    const address = addressOf[mode]();
+    cpu.clock += cost.read[mode] + (pageCrossed ? 1 : 0) - 1;
+    run(read(address));                             // the data arrives on the last cycle
+    cpu.clock += 1;
   } else if (kind === "write") {
-    write(addressOf[mode](), run());
-    cycles = cost.write[mode];
+    const address = addressOf[mode]();
+    cpu.clock += cost.write[mode] - 1;
+    write(address, run());
+    cpu.clock += 1;
   } else if (kind === "modify") {
-    if (mode === "acc") cpu.a = run(cpu.a);
+    if (mode === "acc") { cpu.a = run(cpu.a); cpu.clock += 2; }
     else {
       const address = addressOf[mode]();
+      cpu.clock += cost.modify[mode] - 2;
       const before = read(address);
       write(address, before);                       // the real chip writes the old value back first
+      cpu.clock += 1;
       write(address, run(before));
+      cpu.clock += 1;
     }
-    cycles = cost.modify[mode];
   } else if (kind === "branch") {
     const target = addressOf.rel();
-    cycles = 2;
+    cpu.clock += 2;
     if (run()) {
-      cycles = (target & 0xFF00) === (cpu.pc & 0xFF00) ? 3 : 4;
+      cpu.clock += (target & 0xFF00) === (cpu.pc & 0xFF00) ? 1 : 2;
       cpu.pc = target;
     }
   } else {
     run();
-    cycles = instruction.cycles;
+    cpu.clock += instruction.cycles;
   }
-  return cycles + cpu.stolenCycles;
+  return cpu.clock - started;
 }
 ```
 
-Before each instruction the processor checks whether anyone wants its attention. The NMI cannot be refused. The IRQ can, by setting the `interruptsOff` flag, which is why that flag exists.
+Before each instruction the processor settles two things. If other hardware has taken time from it, it sits that time out and does nothing else. Then it checks whether anyone wants its attention. The NMI cannot be refused. The IRQ can, by setting the `interruptsOff` flag, which is why that flag exists. Two things can ask for an IRQ: the cartridge's board, and the sound chip, whose turn comes in "The fifth voice".
+
+The clock is moved in two parts on purpose. An instruction spends its first cycles reading its own bytes and working out an address, and touches memory only at the very end. So the clock is brought up to the last cycle *before* the read or the write happens. Whatever is on the other end of that address, a picture chip or a cartridge, can then look at `cpu.clock` and know to the cycle when it was touched. For most of the book nobody looks. In "Counting dots" it becomes the thing everything else hangs on.
 
 The mode named `acc` is for shifts that work on the A register directly. It has no address, so it is handled on the spot.
 
@@ -954,7 +962,7 @@ Reading data is one step late. The chip hands over the byte it fetched *last* ti
 
 ### The sprite list, in one gulp
 
-A sprite is a tile that can sit anywhere on screen, independent of the grid. The chip keeps a list of 64, four bytes each. Filling 256 bytes through mailbox `$2004` one at a time would use most of the time a game has. So the console offers a shortcut: write a page number to `$4014`, and hardware copies 256 bytes from that page of memory straight into the list. The processor is frozen while it happens, for 513 cycles.
+A sprite is a tile that can sit anywhere on screen, independent of the grid. The chip keeps a list of 64, four bytes each. Filling 256 bytes through mailbox `$2004` one at a time would use most of the time a game has. So the console offers a shortcut: write a page number to `$4014`, and hardware copies 256 bytes from that page of memory straight into the list. The processor is frozen while it happens, for 513 cycles: time it will sit out before its next instruction.
 
 ```js
 function copySprites(page) {
@@ -1173,7 +1181,6 @@ function runProcessor(dots) {
   dotsOwed += dots;
   while (dotsOwed > 0) {
     const cycles = step();
-    cpu.clock += cycles;
     runSound(cycles);
     dotsOwed -= cycles * 3;
   }
@@ -1247,7 +1254,7 @@ After the eighth read an official controller answers 1 forever, which is what th
 
 ## Sound from four voices
 
-The sound chip has five voices. This book builds four: two *pulse* voices that carry most melodies, a *triangle* voice that usually plays bass, and a *noise* voice for drums and explosions. The fifth plays recorded samples and is left out.
+The sound chip has five voices. This chapter builds four: two *pulse* voices that carry most melodies, a *triangle* voice that usually plays bass, and a *noise* voice for drums and explosions. The fifth plays recorded samples, works nothing like the others, and has the next chapter to itself.
 
 Every voice works the same way underneath. A timer counts down. Each time it reaches zero it reloads from the voice's `period` and nudges a little sequencer forward one step. A long period means slow steps and a low note.
 
@@ -1309,11 +1316,11 @@ function mix() {
     if (audible && dutyShapes[pulse.duty][pulse.step]) square += loudness(pulse);
   }
   const hiss = noise.length > 0 && !(noise.shifter & 1) ? loudness(noise) : 0;
-  return 0.00752 * square + 0.00851 * triangleShape[triangle.step] + 0.00494 * hiss;
+  return 0.00752 * square + 0.00851 * triangleShape[triangle.step] + 0.00494 * hiss + 0.00335 * sampler.level;
 }
 ```
 
-The three numbers in the last line are how loud each kind of voice is at the console's output jack. The triangle is the loudest per step, which is why NES bass lines carry so well.
+The numbers in the last line are how loud each kind of voice is at the console's output jack. The triangle is the loudest per step, which is why NES bass lines carry so well. The last term is the fifth voice, `sampler`, waiting for its chapter.
 
 The `pulses[0]` test is a real wart. When sweeping downward, the first pulse voice subtracts one more than the second, because the two were built with slightly different adders. Composers who play both voices in unison and bend them get a faint beating from it.
 
@@ -1348,16 +1355,20 @@ function writeSoundChip(address, value) {
     if (part === 2) { noise.short = (value & 0x80) !== 0; noise.period = noisePeriods[value & 15]; }
     if (part === 3) strike(noise, value);
   }
+  else if (address < 0x4014) writeSampler(part, value);
   else if (address === 0x4015) {
     [pulses[0], pulses[1], triangle, noise].forEach((voice, n) => {
       voice.on = (value & (1 << n)) !== 0;
       if (!voice.on) voice.length = 0;
     });
+    switchSampler((value & 0x10) !== 0);
   }
   else if (address === 0x4017) {
     fiveBeats = (value & 0x80) !== 0;
+    metronomeIsQuiet = (value & 0x40) !== 0;
+    if (metronomeIsQuiet) metronomeInterrupt = false;
     beat = 0;
-    beatTimer = 0;
+    beatTimer = evenCycle ? -3 : -4;                    // the chip takes a moment to notice
     if (fiveBeats) { quarterBeat(); halfBeat(); }
   }
 }
@@ -1374,16 +1385,25 @@ function strike(voice, value) {
 }
 
 function readSoundStatus() {
-  return (pulses[0].length ? 1 : 0) | (pulses[1].length ? 2 : 0) | (triangle.length ? 4 : 0) | (noise.length ? 8 : 0);
+  const news = (pulses[0].length ? 1 : 0) | (pulses[1].length ? 2 : 0) | (triangle.length ? 4 : 0) | (noise.length ? 8 : 0)
+             | (sampler.left ? 0x10 : 0) | (metronomeInterrupt ? 0x40 : 0) | (sampler.interrupt ? 0x80 : 0);
+  metronomeInterrupt = false;
+  return news;
 }
 ```
+
+Reading `$4015` says which voices still have a note sounding, one bit each. The top two bits are the chip's two reasons for interrupting the processor. One belongs to the metronome, below, and reading the byte clears it. The other belongs to the fifth voice.
 
 ### The metronome
 
 Notes on the NES fade, bend and stop on their own, without the game doing anything. A metronome inside the chip ticks about 240 times a second. On every tick, volumes fade. On every second tick, note lengths count down and pitches sweep.
 
+The ticks are not quite evenly spaced. `beatTimes` lists the cycle on which each one falls, counted from the start of the bar, and a bar of four beats is 29,830 cycles long: a whisker more than one frame of picture.
+
 ```js
+const beatTimes = [7457, 14913, 22371, 29829, 37281];
 let beat = 0, beatTimer = 0, fiveBeats = false;
+let metronomeInterrupt = false, metronomeIsQuiet = false;
 
 function quarterBeat() {
   for (const voice of [pulses[0], pulses[1], noise]) {
@@ -1416,11 +1436,14 @@ function halfBeat() {
 function tickMetronome() {
   const now = beat;
   beat = (beat + 1) % (fiveBeats ? 5 : 4);
+  if (beat === 0) beatTimer = -1;
   if (fiveBeats && now === 3) return;                   // the five-beat pattern has one silent beat
   quarterBeat();
   if (now === 1 || now === (fiveBeats ? 4 : 3)) halfBeat();
 }
 ```
+
+At the end of every four-beat bar the metronome can also interrupt the processor, about sixty times a second. That is the line in `runSound`, below, that watches for cycle 29,828. It was meant as a spare timer for games that keep the picture chip's NMI turned off. Hardly any game wants it, and it is on when the console powers up, so the first thing most games do with the sound chip is write `$40` to `$4017` to make it quiet.
 
 When a voice is not set to constant volume, its `volume` number is reused as the *speed* of the fade. A jump sound in a platform game is a pulse note with a fast fade and an upward sweep, set up with four writes and then left alone.
 
@@ -1449,7 +1472,9 @@ function runSound(cycles) {
       const feedback = (noise.shifter ^ (noise.shifter >> (noise.short ? 6 : 1))) & 1;
       noise.shifter = (noise.shifter >> 1) | (feedback << 14);
     }
-    if (++beatTimer >= 7457) { beatTimer = 0; tickMetronome(); }
+    if (++beatTimer === beatTimes[beat]) tickMetronome();
+    if (beatTimer === 29828 && !fiveBeats && !metronomeIsQuiet) metronomeInterrupt = true;
+    if (--sampler.timer < 0) clockSampler();
 
     sampleSum += mix();
     sampleCount++;
@@ -1464,6 +1489,111 @@ function runSound(cycles) {
 ```
 
 The pulse timers tick on every other cycle and the others on every cycle. That is how the hardware is built, and it is why a triangle note sounds an octave below a pulse note with the same period.
+
+## The fifth voice
+
+The four voices so far are synthesisers: each makes its sound from a counter and a few settings. The fifth is a tape recorder. It plays back sound that was recorded from the real world and stored in the cartridge. The kick drum in Super Mario Bros. 3 is one. So is the voice that announces "Double Dribble!".
+
+A recording is normally a list of numbers, each one the height of the sound wave at one instant. The NES could not afford that: a second of sound would fill a cartridge. So the fifth voice stores only whether the wave went *up or down* since the instant before. One bit per step. A 1 means up by two, a 0 means down by two, and the height is kept between 0 and 127. This is called *delta modulation*, and it is why NES samples sound the way they do. A wave that climbs faster than two per step cannot be followed, so everything comes out soft-edged and a little muffled.
+
+```js
+const sampler = {
+  level: 0,                                    // the height of the wave right now, 0 to 127
+  period: 428, timer: 0,
+  startAddress: 0xC000, startLength: 1,        // where the recording is, and how many bytes
+  address: 0xC000, left: 0,                    // where we are in it, and how many bytes are left
+  nextByte: 0, hasByte: false,                 // one byte, fetched ahead of time
+  bits: 0, bitsLeft: 8, silent: true,          // the byte being played, a bit at a time
+  loops: false, interrupts: false, interrupt: false,
+};
+
+const samplerPeriods = [428, 380, 340, 320, 286, 254, 226, 214, 190, 160, 142, 128, 106, 84, 72, 54];
+```
+
+It has sixteen speeds. The slowest plays 4,182 bits a second and the fastest 33,144. The sixteen were chosen to land on musical notes, so that one recording of a bass guitar can be played at different pitches.
+
+### The mailboxes
+
+```js
+function writeSampler(part, value) {
+  if (part === 0) {
+    sampler.interrupts = (value & 0x80) !== 0;
+    sampler.loops = (value & 0x40) !== 0;
+    sampler.period = samplerPeriods[value & 15];
+    if (!sampler.interrupts) sampler.interrupt = false;
+  }
+  if (part === 1) sampler.level = value & 0x7F;
+  if (part === 2) sampler.startAddress = 0xC000 + value * 64;
+  if (part === 3) sampler.startLength = value * 16 + 1;
+}
+
+function switchSampler(on) {
+  sampler.interrupt = false;
+  if (!on) sampler.left = 0;
+  else if (sampler.left === 0) { sampler.address = sampler.startAddress; sampler.left = sampler.startLength; }
+  fetchSample();
+}
+```
+
+The third and fourth mailboxes say where the recording is. It must be in the top half of the cartridge's program, from `$C000` up, and it can be at most 4,081 bytes: about a second at the fastest speed. Switching the voice on through `$4015` starts it from the beginning, unless it is already playing.
+
+The second mailbox is the surprising one. It sets the height of the wave directly, and the speaker moves at once. A game that writes to it thousands of times a second is playing a recording by hand, at any quality it has the processor time for. That is how a few late games play speech that sounds far too clear for this machine.
+
+### Playing a byte
+
+Each time its timer runs out, the voice plays one bit: up or down. After eight bits it needs another byte.
+
+```js
+function clockSampler() {
+  sampler.timer = sampler.period - 1;
+
+  if (!sampler.silent) {
+    if (sampler.bits & 1) { if (sampler.level <= 125) sampler.level += 2; }
+    else if (sampler.level >= 2) sampler.level -= 2;
+  }
+  sampler.bits >>= 1;
+
+  if (--sampler.bitsLeft > 0) return;
+  sampler.bitsLeft = 8;
+  sampler.silent = !sampler.hasByte;
+  sampler.bits = sampler.nextByte;
+  sampler.hasByte = false;
+  fetchSample();
+}
+```
+
+If a step would take the height outside 0 to 127 it is skipped, not clipped. If no byte is waiting when one is needed, the voice goes silent for eight bits and holds its height where it was.
+
+### Reaching into the cartridge
+
+Here is the strange part. Every other voice is fed by the program, a byte at a time, through mailboxes. This one feeds itself. When it wants the next byte of the recording, the sound chip takes over the processor's address wires, reads the cartridge on its own, and gives the wires back. The processor is stopped while it happens, for about four cycles, and does not know.
+
+```js
+function fetchSample() {
+  if (sampler.hasByte || sampler.left === 0) return;
+  cpu.stolenCycles += 4;
+  sampler.nextByte = read(sampler.address);
+  sampler.hasByte = true;
+  sampler.address = sampler.address === 0xFFFF ? 0x8000 : sampler.address + 1;
+
+  if (--sampler.left > 0) return;
+  if (sampler.loops) { sampler.address = sampler.startAddress; sampler.left = sampler.startLength; }
+  else if (sampler.interrupts) sampler.interrupt = true;
+}
+```
+
+Those stolen cycles are the price of a drum sample. A game that has counted its cycles to split the screen at an exact dot finds that its count is wrong by four here and there whenever a sample is playing, and this is the reason so few games do both at once.
+
+When the recording runs out the voice can start it again, which turns a short recording into a steady tone, or it can interrupt the processor to say it has finished. Some games use that interrupt for something else entirely. They start a silent one-byte recording at a chosen speed and wait: it is a timer that costs nothing and has nothing to do with sound.
+
+```js
+function soundWantsInterrupt() { return metronomeInterrupt || sampler.interrupt; }
+```
+
+This is the function `step` asks in §#step before every instruction.
+
+One piece of the real chip is left out here. On a console, the height of the fifth voice changes how loud the triangle and noise voices are, because all three share one output and it is not a straight line. Some games lean on this and hold the height high to turn the drums down. Our mixer in the last chapter adds the voices in a straight line, so that effect is missing.
+
 
 ## Bigger cartridges
 
@@ -1529,9 +1659,9 @@ boards[1] = function (board) {
   }
 
   board.command = (address, value) => {
-    const sameInstruction = cpu.clock === lastWrite;
+    const tooSoon = cpu.clock - lastWrite < 2;
     lastWrite = cpu.clock;
-    if (sameInstruction) return;
+    if (tooSoon) return;
 
     if (value & 0x80) { collected = 0; count = 0; settings[0] |= 0x0C; }
     else {
@@ -1547,7 +1677,7 @@ boards[1] = function (board) {
 };
 ```
 
-Here is where the double write from "One step" earns its keep. A common way to reset this board is `INC` on a ROM byte that holds `$FF`. The processor writes back the old `$FF`, top bit set, and the board resets. One cycle later it writes the new value, `$00`, and the real board ignores it because it arrived too soon after the first. We do the same by ignoring a second write that carries the same clock reading as the one before.
+Here is where the double write from "One step" earns its keep. A common way to reset this board is `INC` on a ROM byte that holds `$FF`. The processor writes back the old `$FF`, top bit set, and the board resets. One cycle later it writes the new value, `$00`, and the real board ignores it because it arrived too soon after the first. We do the same by ignoring a write that arrives one cycle after the one before.
 
 ### Board 4: a cartridge that counts lines
 
@@ -1614,6 +1744,9 @@ function insertCartridge(file) {
   ppu.camera = ppu.nextCamera = ppu.fineX = 0;
   ppu.halfWritten = false;
   writeSoundChip(0x4015, 0);
+  writeSoundChip(0x4017, 0);
+  Object.assign(sampler, { level: 0, interrupt: false, hasByte: false, silent: true, bitsLeft: 8 });
+  cpu.stolenCycles = 0;
   dotsOwed = 0;
   wakeProcessor();
 }

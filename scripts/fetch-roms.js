@@ -28,8 +28,7 @@ const wanted = [
   "ppu_vbl_nmi/rom_singles/02-vbl_set_time.nes",
   "apu_test/rom_singles/1-len_ctr.nes",
   "apu_test/rom_singles/2-len_table.nes",
-  "apu_test/rom_singles/3-irq_flag.nes",
-  "apu_test/rom_singles/7-dmc_basics.nes",
+  ...["3-irq_flag", "4-jitter", "5-len_timing", "6-irq_flag_timing", "7-dmc_basics", "8-dmc_rates"].map(name => "apu_test/rom_singles/" + name + ".nes"),
   "mmc3_test_2/rom_singles/1-clocking.nes",
   "mmc3_test_2/rom_singles/2-details.nes",
 ];

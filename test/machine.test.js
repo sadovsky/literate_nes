@@ -177,8 +177,12 @@ knownToFail("blargg_ppu_tests_2005.09.15b/vbl_clear_time.nes", "the vertical bla
 // Sound.
 passes("apu_test/rom_singles/1-len_ctr.nes", "note lengths count down");
 passes("apu_test/rom_singles/2-len_table.nes", "the table of note lengths");
-knownToFail("apu_test/rom_singles/3-irq_flag.nes", "the sound chip's own interrupt is not built");
-knownToFail("apu_test/rom_singles/7-dmc_basics.nes", "the fifth voice is not built");
+passes("apu_test/rom_singles/3-irq_flag.nes", "the metronome's interrupt");
+passes("apu_test/rom_singles/4-jitter.nes", "the metronome starts on the right cycle");
+passes("apu_test/rom_singles/5-len_timing.nes", "note lengths count down on the right cycle");
+knownToFail("apu_test/rom_singles/6-irq_flag_timing.nes", "the metronome raises its interrupt once, where the chip holds it for three cycles");
+passes("apu_test/rom_singles/7-dmc_basics.nes", "the fifth voice");
+passes("apu_test/rom_singles/8-dmc_rates.nes", "the fifth voice's sixteen speeds");
 
 // Board 4.
 knownToFail("mmc3_test_2/rom_singles/1-clocking.nes", "the line counter is ticked once per line, not by the address wire");

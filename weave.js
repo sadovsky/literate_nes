@@ -10,7 +10,9 @@
 // headings, paragraphs, lists, tables, fenced code, raw HTML blocks, and inline
 // `code`, **bold**, *italic*, [links](https://...). A fence opened with ```js is part of the emulator.
 // ```js host is part of the web page only. A trailing #name labels a block so that
-// prose can refer to it as §#name.
+// prose can refer to it as §#name. A block opened with ```js replaces #name takes the
+// place of the earlier block with that label: the book shows both, the program gets
+// only the later one.
 
 const fs = require("fs");
 const path = require("path");
@@ -26,12 +28,12 @@ for (let i = 0; i < source.length; ) {
   const text = source[i];
   if (text.trim() === "") { i++; continue; }
 
-  const fence = text.match(/^```(\w*)\s*(host)?\s*(?:#(\w+))?\s*$/);
+  const fence = text.match(/^```(\w*)\s*(host)?\s*(?:#(\w+))?\s*(?:replaces\s+#(\w+))?\s*$/);
   if (fence) {
     const body = [];
     for (i++; i < source.length && !source[i].startsWith("```"); i++) body.push(source[i]);
     i++;
-    blocks.push({ type: "code", language: fence[1], host: !!fence[2], label: fence[3], code: body.join("\n") });
+    blocks.push({ type: "code", language: fence[1], host: !!fence[2], label: fence[3], replaces: fence[4], code: body.join("\n") });
     continue;
   }
 
@@ -65,11 +67,21 @@ for (const block of blocks) {
   }
 }
 
+// ---------- let later blocks replace earlier ones ----------
+
+for (const block of blocks) {
+  if (!block.replaces) continue;
+  const earlier = blocks.find(other => other.label === block.replaces && other.number < block.number);
+  if (!earlier) throw new Error("No earlier block is labelled #" + block.replaces);
+  earlier.replacedBy = block;
+  block.replacing = earlier;
+}
+
 // ---------- tangle ----------
 
-const machine = blocks.filter(b => b.type === "code" && b.language === "js" && !b.host).map(b => b.code).join("\n\n");
-const host = blocks.filter(b => b.type === "code" && b.language === "js" && b.host).map(b => b.code).join("\n\n");
-const everything = blocks.filter(b => b.type === "code" && b.language === "js").map(b => b.code).join("\n\n");
+const live = blocks.filter(b => b.type === "code" && b.language === "js" && !b.replacedBy);
+const machine = live.filter(b => !b.host).map(b => b.code).join("\n\n");
+const everything = live.map(b => b.code).join("\n\n");
 
 const exportsLine = "\n\nif (typeof module !== \"undefined\") module.exports = { insertCartridge, pressReset, runFrame, step, hold, read, write, cpu, ppu, screen, samples, memory, instructions, demoCartridge, getBoard: () => board };\n";
 fs.writeFileSync(path.join(outDir, "nes.js"), "\"use strict\";\n// Tangled from " + path.basename(sourcePath) + ". Do not edit: edit the book.\n\n" + machine + exportsLine);
@@ -137,7 +149,9 @@ for (let n = 0; n < blocks.length; n++) {
       + rest.map(row => "<tr>" + cells(row).map(c => "<td>" + inline(c) + "</td>").join("") + "</tr>").join("") + "</tbody></table></div>");
   }
   else if (block.type === "code" && block.language === "js") {
-    body.push("<div class=\"chunk" + (block.host ? " host" : "") + "\" id=\"s" + block.number + "\"><a class=\"chunk-no\" href=\"#s" + block.number + "\">§" + block.number + (block.host ? "<span>host</span>" : "") + "</a><pre><code>" + highlight(block.code) + "</code></pre></div>");
+    const other = block.replacedBy || block.replacing;
+    const fate = other ? "<a class=\"chunk-fate\" href=\"#s" + other.number + "\">" + (block.replacedBy ? "replaced by" : "replaces") + " §" + other.number + "</a>" : "";
+    body.push("<div class=\"chunk" + (block.host ? " host" : "") + (block.replacedBy ? " replaced" : "") + "\" id=\"s" + block.number + "\"><div class=\"chunk-margin\">" + fate + "<a class=\"chunk-no\" href=\"#s" + block.number + "\">§" + block.number + (block.host ? "<span>host</span>" : "") + "</a></div><pre><code>" + highlight(block.code) + "</code></pre></div>");
   }
   else if (block.type === "code") body.push("<pre class=\"plain\"><code>" + escape(block.code) + "</code></pre>");
 }
