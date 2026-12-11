@@ -26,14 +26,17 @@ on the screen and never leave the browser.
 
 ## What the machine does
 
-About fifteen hundred lines of JavaScript, not counting the two cartridges:
+About sixteen hundred lines of JavaScript, not counting the two cartridges:
 
-- the 6502 with all of its instructions, official and unofficial, and interrupts decided on the
-  last cycle of each instruction, as the chip does
+- the 6502 with all of its instructions, official and unofficial, interrupts decided on the
+  last cycle of each instruction, and the wasted reads the chip makes along the way
 - the picture chip, composed a line at a time and brought up to the exact dot whenever the
-  processor looks at it; the eight-sprite search with its hardware bug; the races around the
-  vertical blank; the skipped dot
-- all five sound voices, both of the sound chip's interrupts, and the non-linear mixer
+  processor looks at it; a new address in mid-line taking hold in the right column; the
+  eight-sprite search with its hardware bug; the races around the vertical blank; the skipped dot
+- wires that remember: an address where nothing answers gives back the last byte on the bus,
+  and the picture chip's own wires fade after half a second
+- all five sound voices, both of the sound chip's interrupts, the non-linear mixer, and the
+  three filters between the chip and the loudspeaker
 - two controllers (keyboard or gamepads) and a light gun
 - fifteen boards: 0, 1, 2, 3, 4, 5, 7, 9, 11, 24, 26, 34, 66, 69 and 71 (NROM, MMC1, UxROM,
   CNROM, MMC3, MMC5, AxROM, MMC2, Color Dreams, VRC6 twice, BNROM, GxROM, Sunsoft FME-7/5B,
@@ -42,6 +45,7 @@ About fifteen hundred lines of JavaScript, not counting the two cartridges:
   that blurs and fringes them the way a composite set does
 - battery saves, kept in the browser between visits
 - saved moments and rewind
+- cheat codes of six or eight letters
 - a disassembler and views of the tile sheets, the tile tables and the palette
 - an assembler, and two cartridges written with it: a bouncing ball on board 0, and a scrolling
   flight on board 4 with a sprite-zero split, a line-counter split, bank switching and a tune
@@ -66,7 +70,7 @@ links.
 
 Code blocks are numbered §1, §2, … in the margin. Blocks are joined in reading order with nothing
 rearranged, so the order of the book has to be an order the program can run in. The one exception
-is `replaces`: ten blocks are simple first versions that a later chapter supersedes. They stay in
+is `replaces`: twelve blocks are simple first versions that a later chapter supersedes. They stay in
 the book with a dashed edge and are left out of the program. A later chapter
 can still extend an earlier one, because tables like `instructions` and `boards` are filled in
 at load time: that is how "Bigger cartridges" adds boards and how "The instructions nobody wrote
@@ -77,17 +81,18 @@ down" adds a hundred opcodes without touching `step`.
 ## Tests
 
 The tests are in the book, in the chapter "How we know it works", and `npm test` runs them with
-Node's own test runner: 114 of them.
+Node's own test runner: 122 of them.
 
 Without any downloads they check that the book weaves, that the appendix cartridge draws, moves,
-beeps and steers, the colours, the frame length of both consoles, every board against cartridges
-the tests build for themselves, battery memory, the light gun, freezing and thawing, the
-disassembler and the assembler against each other, the second cartridge's two splits, and the
-television.
+beeps and steers, that changing the cartridge on the page keeps the save of the one coming out,
+the colours, the frame length of both consoles, every board against cartridges the tests build
+for themselves, battery memory, the light gun, freezing and thawing, a new address in mid-line,
+the speaker, cheat codes, the disassembler and the assembler against each other, the second
+cartridge's two splits, and the television.
 
 With the community's test cartridges (`npm run roms`) they check the claims the book makes about
-exactness: `nestest` line by line, blargg's instruction, timing and interrupt cartridges, the
-vertical blank and NMI to the dot, sprite zero and the sprite search, the sound chip to the
+exactness: `nestest` line by line, blargg's instruction, timing and interrupt cartridges, dummy
+reads and open bus, the vertical blank and NMI to the dot, sprite zero and the sprite search, the sound chip to the
 cycle on both consoles, the reset button, and board 4's counter. Without the cartridges those
 tests are skipped.
 
@@ -101,13 +106,11 @@ that is the cue to move the line and update the prose.
 
 | What | Test that would flip |
 |---|---|
-| The processor's wasted reads | `cpu_dummy_reads` |
-| Wires that remember the last value | `ppu_open_bus` |
 | A sound write on the cycle the metronome ticks | `blargg_apu` and `pal_apu` 10 and 11 |
 | How the fifth voice steals cycles | `sprdma_and_dmc_dma` |
 | The other version of board 4's chip | `mmc3_test_2` 6 |
 
-Without a test waiting: stepping the camera tile by tile inside a line, a better television,
+Without a test waiting: the one muddled tile where a line is cut in two, a better television,
 board 5's sound and split screen, and running the four newest boards against real games.
 
 ## Credits

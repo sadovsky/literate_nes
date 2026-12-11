@@ -10,7 +10,7 @@ The page you are looking at was produced from one text file. A short script walk
 
 Each block has a number in the margin, like §12, so one part of the book can point at another.
 
-Ten blocks have a dashed edge. They are first versions: the simple way to do something, written out because the simple way is the one to understand first. A later chapter replaces each of them with a better one, and the margin says which. The first version stays in the book and is left out of the emulator. Those ten are the only exceptions to "glued end to end".
+Twelve blocks have a dashed edge. They are first versions: the simple way to do something, written out because the simple way is the one to understand first. A later chapter replaces each of them with a better one, and the margin says which. The first version stays in the book and is left out of the emulator. Those twelve are the only exceptions to "glued end to end".
 
 That is also the shape of the book. The chapters up to "Bigger cartridges" build a whole console the plain way, and it plays games. The chapters after that go back over it and make it exact: first *when* things happen, to the dot and the cycle, and then more cartridges, the colours, and a second kind of console. The last few are about what a program can do that a console could not, about writing programs *for* the machine, with two small cartridges as examples, and about how any of this is known to be right.
 
@@ -21,7 +21,7 @@ Four promises about scope, so you know what you are holding:
 - It runs real games. The parts of the machine that games depend on are all here: the processor, the picture chip, sprites, scrolling, two controllers and a light gun, all five sound voices, and fifteen kinds of cartridge, for both the American and the European console.
 - It is checked. The chapter "How we know it works" holds the tests, and they are part of the text like everything else. Where the book says something happens on an exact dot or cycle, a test cartridge written by the people who measured real consoles agrees.
 - It still prefers clarity to precision where it has to choose. The real picture chip does a little work every 186 billionths of a second. This one works out a whole line at a time, and goes back over a line only when a game changes something half-way along it. "What this book leaves out" is the list of what that and a few other shortcuts cost.
-- It is small. The whole machine is about fifteen hundred lines, not counting the two cartridges at the back.
+- It is small. The whole machine is about sixteen hundred lines, not counting the two cartridges at the back.
 
 ## The machine in one picture
 
@@ -118,7 +118,7 @@ function makeBoard(cart) {
     cpuRead(address) {
       if (address >= 0x8000) return cart.program[this.programWindow[(address >> 13) & 3] + (address & 0x1FFF)];
       if (address >= 0x6000) return cart.saveMemory[address - 0x6000];
-      return 0;
+      return null;                  // nothing on a plain board answers below that
     },
     cpuWrite(address, value) {
       if (address >= 0x8000) this.command(address, value);
@@ -189,6 +189,12 @@ The console has 2,048 bytes of memory of its own. That is all the room a game ha
 const memory = new Uint8Array(2048);
 let board = null;
 
+function readWord(address) { return read(address) | (read(address + 1) << 8); }
+```
+
+`readWord` fetches a two-byte number. The 6502 stores the small half first, so the byte at the lower address is the low eight bits. It asks `read` for each byte, and `read` is the map above written as code:
+
+```js #read
 function read(address) {
   if (address < 0x2000) return memory[address & 0x07FF];
   if (address < 0x4000) return readPictureChip(address & 7);
@@ -207,13 +213,9 @@ function write(address, value) {
   else if (address < 0x4018) writeSoundChip(address, value);
   else board.cpuWrite(address, value);
 }
-
-function readWord(address) { return read(address) | (read(address + 1) << 8); }
 ```
 
 The `& 0x07FF` and `& 7` are not tidiness. Nintendo saved money by not decoding every address wire, so the 2K of memory answers at four different ranges and the picture chip's eight mailboxes repeat every eight addresses all the way up to `$3FFF`. A few games rely on the repeats.
-
-`readWord` fetches a two-byte number. The 6502 stores the small half first, so the byte at the lower address is the low eight bits.
 
 These two functions are the only way the processor touches anything. Every chapter after the next one adds a place for them to reach.
 
@@ -347,7 +349,7 @@ The same operation, "load A" for instance, comes in several versions that differ
 
 The first 256 bytes of memory are called the *zero page*. An address there fits in one byte, so instructions that use it are shorter and faster. Games keep their busiest variables there.
 
-```js
+```js #indexed
 let pageCrossed = false;
 
 function indexed(base, offset) {
@@ -355,7 +357,9 @@ function indexed(base, offset) {
   pageCrossed = (address & 0xFF00) !== (base & 0xFF00);
   return address;
 }
+```
 
+```js
 const addressOf = {
   imm() { const here = cpu.pc; cpu.pc = (cpu.pc + 1) & 0xFFFF; return here; },
   zp()  { return next(); },
@@ -954,8 +958,7 @@ function writePictureChip(box, value) {
       ppu.nextCamera = (ppu.nextCamera & 0x00FF) | ((value & 0x3F) << 8);
     } else {
       ppu.nextCamera = (ppu.nextCamera & 0x7F00) | value;
-      ppu.camera = ppu.nextCamera;
-      watchWire(ppu.camera);
+      pointCamera(ppu.nextCamera);
     }
     ppu.halfWritten = !ppu.halfWritten;
   }
@@ -971,7 +974,9 @@ function moveAlong() {
 }
 ```
 
-The first line, `catchUp`, has nothing to do yet and can be read past. It matters in "Counting dots". The same goes for `watchWire`, here and in `moveAlong`: it tells the cartridge where the camera is pointing, for a reason kept until "The address wire".
+The first line, `catchUp`, has nothing to do yet and can be read past. It matters in "Counting dots". The same goes for `watchWire` in `moveAlong`: it tells the cartridge where the camera is pointing, for a reason kept until "The address wire".
+
+`pointCamera`, on the second write to box 6, copies the finished address into the camera. For now that is all there is to say. It is also in "Counting dots", because the copy takes care when the beam is in the middle of a line.
 
 The two tests in box 0 that mention the blank are also ahead of their time. Switching the NMI on while the frame-finished flag is already up sends one at once, which is old news. The exceptions for a blank that is *just ending* or has *just begun* are races, and "The last cycle of an instruction" settles them, along with the `settleRace` that will turn up when the status byte is read.
 
@@ -981,7 +986,7 @@ A scroll value is a pixel position from 0 to 255. Its top five bits are a tile c
 
 ### Reading back
 
-```js
+```js #readBack
 function readPictureChip(box) {
   catchUp(box === 7);
   if (box === 2) {
@@ -994,9 +999,9 @@ function readPictureChip(box) {
   if (box === 4) return ppu.sprites[ppu.spriteCursor];
   if (box === 7) {
     const address = ppu.camera & 0x3FFF;
-    let value = ppu.readBehind;
-    ppu.readBehind = pictureRead(address >= 0x3F00 ? address - 0x1000 : address);
-    if (address >= 0x3F00) value = ppu.palette[paletteSlot(address)];
+    const fromPalette = address >= 0x3F00;
+    const value = fromPalette ? ppu.palette[paletteSlot(address)] : ppu.readBehind;
+    ppu.readBehind = pictureRead(fromPalette ? address - 0x1000 : address);
     moveAlong();
     return value;
   }
@@ -1887,6 +1892,7 @@ function oneDot() {
   const { y, dot } = beam;
   const lastLine = linesPerFrame - 1;
 
+  if (dot === landingDot) landCamera();
   if (y < 240 && dot >= 1 && dot <= 256) showDot(dot - 1, y);
 
   if (dot === 65) searchSprites(y);
@@ -1915,7 +1921,7 @@ The camera's two copies now happen where the chip does them. The sideways half i
 
 The `watchWire` lines stand where `endOfLine` stood in §#frame. They tell the cartridge which sheet of tiles the chip is reading from, and the next chapter is about them.
 
-Four more lines are appointments kept for later chapters, pinned here to the dots they happen on. `beginBlank` raises the frame-finished flag and sends the NMI, with some care about who is watching, and the line on dot 338 drops a dot from every other frame: both are in "The last cycle of an instruction". `searchSprites` and `overflowAt` are in "How the chip finds eight sprites". `startOfLine` is a hook for one board, in "The biggest board".
+Four more lines are appointments kept for later chapters, pinned here to the dots they happen on. `beginBlank` raises the frame-finished flag and sends the NMI, with some care about who is watching, and the line on dot 338 drops a dot from every other frame: both are in "The last cycle of an instruction". `searchSprites` and `overflowAt` are in "How the chip finds eight sprites". `startOfLine` is a hook for one board, in "The biggest board". The first line of all, with `landingDot` in it, is explained at the end of this chapter.
 
 ### Catching up
 
@@ -1948,11 +1954,40 @@ function runFrame() {
 
 One instruction, then the dots it had time for, then the sound it had time for. A frame is over when the beam reaches line 241 and the picture is complete, which is also the moment the NMI is sent. So `runFrame` now returns just as the game wakes up, where it used to return just as the game fell asleep.
 
-### What is still a line at a time
+### The camera in mid-line
 
-This is not an exact picture chip. One thing remains approximate for good.
+One thing a game can do in the middle of a line needs more than a stale line. It can write a new address to `$2006`.
 
-A line is composed from where the camera stood at its first dot. The real camera steps one tile to the right every eight dots, so a game that writes a new *address* to `$2006` in the middle of a visible line gets, on a console, a picture that continues from that tile at that dot. We compose the rest of the line as if the new address had been there from the left edge. Changing the scroll, the mask or the control byte in mid-line is right. Changing the address is off by however far across the beam was.
+The trouble is the meaning we gave `ppu.camera`. For us it is where the camera stood at the left edge of the line, and `drawBackground` counts tiles across from there. The real camera does not stand still. It steps one tile to the right every eight dots, and the chip fetches each tile two tiles ahead of the beam. So when a new address arrives with the beam part-way across, the chip carries on *from that tile at that place*. A game that does this is cutting the picture with scissors and wants the cut exactly where it made it. If we composed the rest of the line as though the new address had been there from the left edge, everything right of the cut would be out of place by however far across the beam was.
+
+```js
+let landingDot = -1, landingCamera = 0;
+
+function pointCamera(address) {
+  watchWire(address);
+  const drawing = showingAnything() && beam.y < 240 && beam.dot >= 1 && beam.dot <= 256;
+  if (!drawing) { ppu.camera = address; return; }
+
+  const column = ((beam.dot - 1) >> 3) + 2;              // the tile the chip is fetching now, two ahead of the beam
+  const across = ((((address >> 5) & 0x20) | (address & 0x1F)) - column) & 63;
+  landingCamera = (address & ~0x041F) | ((across & 0x20) << 5) | (across & 0x1F);
+  landingDot = Math.min(column * 8 - ppu.fineX + 1, 256);
+}
+
+function landCamera() {
+  ppu.camera = landingCamera;
+  landingDot = -1;
+  lineIsStale = true;
+}
+```
+
+With the picture off, or the beam off the picture, the camera simply takes the address. That is every ordinary use of `$2006`, to fill a table or to set the scroll between lines.
+
+Otherwise two things are worked out. The first is which column of the screen the new address will first appear in: the one the chip is fetching at this moment, two tiles ahead of the beam. The second is a camera for the left edge that never existed. It is the new address moved back by that many columns, across both tables side by side, which is 64 columns round. Counting across from that imaginary start, `drawBackground` arrives at the new address in exactly the right column.
+
+The camera does not change yet. The tiles between the beam and that column were fetched from the old address, and they are still to be shown. So the new camera waits in `landingCamera`, and `oneDot` in §#dot swaps it in on the dot where its first pixel is due. `landCamera` marks the line stale and the rest of it is composed afresh.
+
+A tile at the join can be a muddle on a real console: its number fetched from the old address and its drawing from the new. We give that tile to the new address whole.
 
 Two more things would be wrong if the book stopped here, and each gets a chapter. With only `drawSprites` from "Why sprite zero matters", the sprite list would be read when a line is composed, where the real chip reads it during the line before. And two events that fall on the very same dot, a read of the status byte and the start of the vertical blank, would be settled in whatever order the code happened to put them.
 
@@ -2010,6 +2045,31 @@ The chips are not brought quite level. News takes a moment to cross from one chi
 
 The answer is left in `cpu.willInterrupt`. A waiting NMI always counts. An IRQ counts only if the flag allows it, and the flag is taken as it stands now, one cycle before the instruction ends.
 
+### Reads that are thrown away
+
+One more habit of the chip has to be written down before `step` can be written again. The 6502 reads or writes memory on every cycle it runs. It has no way to sit still. On a cycle in which it is only working something out, it reads anyway and throws the byte away.
+
+The plainest case is an instruction one byte long, such as `INX`. Its second cycle has nothing to fetch, so the chip fetches the next byte of the program and ignores it. The next instruction will fetch it again.
+
+Most wasted reads fall like that one on the program, or on the zero page, where reading does nothing. One kind can fall anywhere. Take `LDA $20F2,X` with `$10` in X. The chip adds X to the low half of the address first, because that is all it can add in one cycle. It gets `$02`, and a carry it has not dealt with yet. So for one cycle the address on its wires is `$2002`, which is a whole page short of the right one, and it reads there. On the next cycle it has fixed the high half and reads `$2102`.
+
+Reading `$2002` is not harmless: it clears the picture chip's frame-finished flag. A read of a controller moves it on to its next button. So the wasted read has to be made.
+
+```js replaces #indexed
+let pageCrossed = false, nearMiss = -1;
+
+function indexed(base, offset) {
+  const address = (base + offset) & 0xFFFF;
+  nearMiss = (base & 0xFF00) | (address & 0xFF);
+  pageCrossed = nearMiss !== address;
+  return address;
+}
+```
+
+`nearMiss` is the address before the carry is dealt with. When no page was crossed it is the right address already.
+
+An instruction that only reads is clever about this. If there was no carry it uses the first read and finishes a cycle early. That is the whole reason crossing a page costs a cycle: the extra cycle *is* the second read. An instruction that writes cannot take the chance, since a write to the wrong place could not be taken back. So it always spends the cycle and always makes the read, even when the address was right the first time. An instruction that modifies does the same, and then reads again properly.
+
 ### One step, again
 
 ```js replaces #step
@@ -2022,25 +2082,33 @@ function step() {
   if (!instruction) { cpu.clock += 2; return 2; }
   const { kind, mode, run } = instruction;
   pageCrossed = false;
+  nearMiss = -1;
 
   if (kind === "read") {
     const address = addressOf[mode]();
-    cpu.clock += cost.read[mode] + (pageCrossed ? 1 : 0) - 1;
+    cpu.clock += cost.read[mode] - 1;
+    if (pageCrossed) { read(nearMiss); cpu.clock += 1; }
     lookUp();
     run(read(address));
   } else if (kind === "write") {
     const address = addressOf[mode]();
-    cpu.clock += cost.write[mode] - 1;
+    cpu.clock += cost.write[mode] - 2;
+    if (nearMiss >= 0) read(nearMiss);
+    cpu.clock += 1;
     lookUp();
     write(address, run());
   } else if (kind === "modify" && mode === "acc") {
     cpu.clock += 1;
     lookUp();
+    read(cpu.pc);
     cpu.a = run(cpu.a);
   } else if (kind === "modify") {
     const address = addressOf[mode]();
-    cpu.clock += cost.modify[mode] - 2;
+    cpu.clock += cost.modify[mode] - 4;
+    if (nearMiss >= 0) read(nearMiss);
+    cpu.clock += 1;
     const before = read(address);
+    cpu.clock += 1;
     write(address, before);
     cpu.clock += 1;
     lookUp();
@@ -2055,7 +2123,9 @@ function step() {
       cpu.pc = target;
     }
   } else {
-    cpu.clock += instruction.cycles - 1;
+    cpu.clock += 1;
+    if (instruction.name !== "JSR" && instruction.name !== "JMP") read(cpu.pc);
+    cpu.clock += instruction.cycles - 2;
     if (instruction.name !== "BRK") lookUp();
     run();
   }
@@ -2064,7 +2134,9 @@ function step() {
 }
 ```
 
-Set this beside §#step and the shape is the same. The clock still moves in two parts, up to the last cycle and then through it. What is new is the call in the gap. And the check at the top has shrunk to a single test, of the note the instruction before left behind.
+Set this beside §#step and the shape is the same. The clock still moves up to the last cycle and then through it. What is new is the call in the gap. And the check at the top has shrunk to a single test, of the note the instruction before left behind.
+
+The wasted reads are the lines that mention `nearMiss`, each on the cycle the chip makes it, and the two that read at `cpu.pc` for an instruction with no address. `JSR` and `JMP` are in the same family as those but do have an address after them, so they are let off. A modify instruction now spreads its three visits to memory over its last three cycles: read, write the old value back, write the new one.
 
 Now the three instructions. `CLI`, `SEI` and `PLP` change the flag when they run, which is after the look. So `CLI` opens the door one instruction late: whatever follows it always runs before a waiting interrupt is taken. And `SEI` closes the door one instruction late: an interrupt can still arrive directly after it, and the interrupt routine finds, on the pile, flags that say interrupts were off.
 
@@ -2225,6 +2297,96 @@ The short list holds copies. A game that rewrites the sprite list after the sear
 `drawSprites` is the drawing from before with the searching taken out. The one new care is sprite zero. Slot 0 of the short list is sprite zero only if sprite zero was found, which is what `zeroIsListed` remembers.
 
 With the picture switched off there is no search, so there are no sprites on the following line and the flag cannot rise.
+
+## Wires that remember
+
+Ask a question in an empty room and you hear your own voice come back. The console has rooms like that. `read` in §#read answers zero for an address where nothing lives, and a mailbox that can only be written to answers zero when it is read. A console answers neither with zero. This chapter says what it answers with.
+
+### The processor's eight wires
+
+Every byte that goes in or out of the processor travels on the same eight wires. A wire is a piece of metal with a little capacitance, and it holds its last voltage for a moment after everyone has let go of it. So when the processor reads an address where nothing answers, it does not get zero. It gets whatever was on the wires last.
+
+What was there last is usually the last byte of the instruction, since the processor had to read the instruction to know what to do. For `LDA $5000` that is `$50`, the high half of the address. "Eight buttons, one wire" met this already: a controller drives only the bottom few wires, and the top ones still hold `$40`. That was written in by hand. Now it falls out.
+
+```js replaces #read
+let wires = 0;
+
+function read(address) {
+  if (address < 0x2000) wires = memory[address & 0x07FF];
+  else if (address < 0x4000) wires = readPictureChip(address & 7);
+  else if (address === 0x4015) return readSoundStatus() | (wires & 0x20);
+  else if (address === 0x4016 || address === 0x4017) wires = (wires & 0xE0) | (readController(address & 1) & 0x1F);
+  else if (address >= 0x4020) wires = board.cpuRead(address) ?? wires;
+  return wires;
+}
+
+function write(address, value) {
+  wires = value;
+  if (address < 0x2000) memory[address & 0x07FF] = value;
+  else if (address < 0x4000) { refresh(value); writePictureChip(address & 7, value); }
+  else if (address === 0x4014) copySprites(value);
+  else if (address === 0x4016) latchControllers(value);
+  else if (address < 0x4018) writeSoundChip(address, value);
+  else board.cpuWrite(address, value);
+}
+```
+
+Every read and every write leaves its byte in `wires`. An address with nobody behind it changes nothing, so the old byte is what comes back. That is the last line but one of `read`: a plain board answers `null` below `$6000`, and `??` keeps what was there.
+
+The sound chip's status byte is an oddity. Its bit 5 is connected to nothing, so that one bit comes from the wires. And the chip answers from inside the processor's own package, without driving the wires outside, so the read leaves no trace on them.
+
+Does any game care? A few do, by accident. They read from an empty address through a bug, and only work because of what comes back. And the wasted reads from "The last cycle of an instruction" now leave their mark here as well, as they should.
+
+### The picture chip's eight wires
+
+The picture chip has a set of wires of its own between its eight mailboxes and the processor, and they remember for much longer. A byte written to any mailbox stays on them. Reading a mailbox that has nothing to say, which is five of the eight, gives that byte back.
+
+The three that do answer do not always answer in full. The status byte has only three bits of news, so its low five bits are the old ones. A palette entry is six bits wide, so the top two are old. And the third byte of a sprite has three bits with no memory behind them at all, which always read as zero.
+
+The charge leaks away. A bit that nobody has refreshed falls to zero after a little over half a second.
+
+```js
+ppu.echo = 0;
+ppu.fades = new Float64Array(8);
+
+function refresh(value, bits = 0xFF) {
+  ppu.echo = (ppu.echo & ~bits) | (value & bits);
+  for (let bit = 0; bit < 8; bit++) if (bits & (1 << bit)) ppu.fades[bit] = cpu.clock + 1000000;
+  return echo();
+}
+
+function echo() {
+  for (let bit = 0; bit < 8; bit++) if (cpu.clock > ppu.fades[bit]) ppu.echo &= ~(1 << bit);
+  return ppu.echo;
+}
+```
+
+`refresh` puts new bits on the wires and notes when each will fade. The second argument says which bits the mailbox really drove. The others are left as they were, fading on their own schedule. `write` above calls it for every byte sent to a mailbox.
+
+```js replaces #readBack
+function readPictureChip(box) {
+  catchUp(box === 7);
+  if (box === 2) {
+    settleRace();
+    const news = ppu.status;
+    ppu.status &= 0x7F;
+    ppu.halfWritten = false;
+    return refresh(news, 0xE0);
+  }
+  if (box === 4) return refresh(ppu.sprites[ppu.spriteCursor] & ((ppu.spriteCursor & 3) === 2 ? 0xE3 : 0xFF));
+  if (box === 7) {
+    const address = ppu.camera & 0x3FFF;
+    const fromPalette = address >= 0x3F00;
+    const value = fromPalette ? ppu.palette[paletteSlot(address)] : ppu.readBehind;
+    ppu.readBehind = pictureRead(fromPalette ? address - 0x1000 : address);
+    moveAlong();
+    return refresh(value, fromPalette ? 0x3F : 0xFF);
+  }
+  return echo();
+}
+```
+
+This is §#readBack with every answer passed through `refresh`, and an echo where there was a zero.
 
 ## Six more boards
 
@@ -2714,48 +2876,9 @@ Two parts of the real board are not here. It has two more pulse voices and a cha
 
 The warning is about evidence. The banks, the tables, the multiplier, the line counter and the per-tile palettes are each checked by a test in "How we know it works", against cartridges those tests build for themselves, and the board has been watched running the three small programs the community has written to exercise it. No test here has run a real game on this board, and the same is true of the three boards in the chapter before.
 
-## Tint and grey
-
-The mask byte at `$2001` has eight switches and the book has used four of them: show the background, show the sprites, and the two that hide the left edge. The other four change colour. They are the only way a game can alter the whole picture with a single write.
-
-| Bit of `$2001` | What it does |
-|---|---|
-| 0 | Grey: every colour loses its hue |
-| 5 | Tint red: green and blue are dimmed |
-| 6 | Tint green: red and blue are dimmed |
-| 7 | Tint blue: red and green are dimmed |
-
-Both come from how the chip makes a television signal. It does not send red, green and blue. It sends a brightness, and on top of that a wave whose timing against a reference says which hue. Twelve of the sixteen columns of the colour table in "The palette" are twelve timings.
-
-The grey switch forces the low four bits of the colour number to zero. That lands every colour in column 0, the column with no wave on it, so what is left is the brightness alone: one of four greys.
-
-The tint switches each pick a third of the wave's cycle and pull the signal down for that third. A television reads that as *less* of the two primaries that live there. So "tint red" does not add red. It takes away green and blue, and the picture gets darker as well as redder. Switch on all three and nothing is tinted: the whole picture just dims, which games use for a fade or for a pause screen.
-
-In this chapter we do not model the wave. The next one does. For now we keep eight colour tables, one for each combination of the three tints: the plain one from before, and seven copies with the right primaries dimmed by a quarter.
-
-```js #tints replaces #colour
-const tints = [colours];
-for (let tint = 1; tint < 8; tint++) {
-  const red = tint & 6 ? 0.75 : 1, green = tint & 5 ? 0.75 : 1, blue = tint & 3 ? 0.75 : 1;
-  tints.push(Uint32Array.from(television, rgb =>
-    0xFF000000 | (((rgb & 0xFF) * blue) << 16) | ((((rgb >> 8) & 0xFF) * green) << 8) | ((rgb >> 16) * red)));
-}
-
-function colourOf(slot) {
-  const keep = ppu.mask & 0x01 ? 0x30 : 0x3F;
-  return tints[ppu.mask >> 5][ppu.palette[slot] & keep];
-}
-```
-
-`tint & 6` asks whether green or blue is being tinted, which are the two cases in which red is dimmed. The other two tests are the same question for the other two primaries.
-
-Because `colourOf` is asked afresh for every dot in `showDot`, a game can change the tint part-way down the screen and it takes hold on the very dot. The classic use is water: tint blue from a certain line down, and everything below it is under the surface, sprites and all, at no cost in palettes.
-
-European consoles wire the red and green switches the other way round. "Fifty hertz" deals with that.
-
 ## Where the colours come from
 
-"How pictures are stored" gave the television's 64 colours as a table of numbers and did not say where the numbers came from. "Tint and grey" then dimmed them by a rule of thumb. Both can be worked out, and this chapter does it, because the way this console makes colour is unlike any machine since.
+"How pictures are stored" gave the television's 64 colours as a table of numbers and did not say where the numbers came from. And the mask byte at `$2001` has eight switches, of which the book has used four: show the background, show the sprites, and the two that hide the left edge. The other four change the colour of the whole picture. The table and the switches have one explanation, and this chapter gives it, because the way this console makes colour is unlike any machine since.
 
 The picture chip does not know what red is. It has no red, green and blue outputs. It has one pin, and on that pin it makes the signal a television of 1983 expected to find coming down an aerial. Colour in that signal is a matter of *timing*.
 
@@ -2817,13 +2940,24 @@ The 1.6 is the *colour* knob on the front of the set. Turned down to zero it giv
 
 Square waves are also why the palette looks as it does: strong, slightly sour colours, no true red, two columns of blue. Nobody chose them. They are what twelve evenly spaced delays come out as.
 
-### The tints, done properly
+### Tint and grey
 
-The three tint bits from "Tint and grey" work on the signal too. Each one pulls the voltage down by about a quarter during six of the twelve ticks, the six where one particular hue would be up. A wave that is lower for half its length is dimmer on average. It has also had a ripple added to it, timed opposite to the hue that was pulled down. So the picture gets darker and leans towards the colour that was left alone. With all three bits set, every tick is pulled down and the lean cancels: the picture is only darker.
+Now the four switches. They are the only way a game can alter the whole picture with a single write.
 
-The middle of `signalAt` is that rule, and the next block uses it to work out all eight tinted palettes once, when the page loads.
+| Bit of `$2001` | What it does |
+|---|---|
+| 0 | Grey: every colour loses its hue |
+| 5 | Tint red: green and blue are dimmed |
+| 6 | Tint green: red and blue are dimmed |
+| 7 | Tint blue: red and green are dimmed |
 
-```js replaces #tints
+The grey switch forces the low four bits of the colour number to zero. That makes every colour hue 0, the one with no ripple, so what is left is the brightness alone: one of four greys.
+
+The tint switches work on the signal. Each one pulls the voltage down by about a quarter during six of the twelve ticks, the six where one particular hue would be up. A wave that is lower for half its length is dimmer on average. It has also had a ripple added to it, timed opposite to the hue that was pulled down. So "tint red" does not add red. It takes away green and blue, and the picture gets darker as well as redder. With all three switches on, every tick is pulled down and the lean cancels: the picture only dims, which games use for a fade or for a pause screen.
+
+The middle of `signalAt` is that rule. The next block uses it to work out eight palettes once, when the page loads: one for each combination of the three tints, the plain one first. `colourOf` then looks up the same slot as before in whichever table the switches choose.
+
+```js #tints replaces #colour
 const tints = [];
 for (let tint = 0; tint < 8; tint++)
   tints.push(Uint32Array.from({ length: 64 }, (_, number) => colourFromSignal(number, tint)));
@@ -2834,7 +2968,9 @@ function colourOf(slot) {
 }
 ```
 
-Nothing else changes. `colourOf` looks up the same slot in a different table.
+Because `colourOf` is asked afresh for every dot in `showDot`, a game can change the tint part-way down the screen and it takes hold on the very dot. The classic use is water: tint blue from a certain line down, and everything below it is under the surface, sprites and all, at no cost in palettes.
+
+European consoles wire the red and green switches the other way round. "Fifty hertz" deals with that.
 
 This chapter made one simplification, and it is a large one. It asked what colour a television shows when the same colour number goes on for ever. Pixels do not go on for ever. The next chapter asks what happens at the edges.
 
@@ -2940,6 +3076,40 @@ Press Television in the console beside this text and `paint` hands the picture t
 
 This is a plain set, and three things about it are simpler than the real one. It gives one colour for each pixel, where a real tube has no pixels and shows the blur at a finer grain than this. It filters with the simplest filter there is, an average, where real sets used several designs that differ in how sharp they are and how much fringe they leave. And it treats a European console the same way, though the European signal is built differently: it reverses the ripple on every other line, which cancels most of the fringes, at the cost of colours that smear downwards a little instead.
 
+## What the speaker does to it
+
+The picture got a television, and the sound deserves the same care. `samples` holds what the sound chip puts on its two pins. Nobody ever heard that. Between the pins and the socket on the back of the console there is a small circuit of resistors and capacitors, and it changes the sound in three ways.
+
+- **It cannot pass a steady level.** A capacitor in the path blocks anything that does not change. This matters more than it sounds. The chip's output never goes below zero, so a note is a wave sitting on top of a steady push, and the fifth voice can park the level anywhere. Without the capacitor the loudspeaker's cone would be held off-centre the whole time, and would jump whenever the sound was switched on or off.
+- **It thins the bass.** A second capacitor does the same again, more fiercely. Everything below about 440 hertz, the A above middle C, is turned down, and the lower the note the more it loses. The triangle voice plays down there. On a console its bass is a good deal quieter than the numbers coming out of the chip suggest.
+- **It dulls the top.** Above about 14,000 hertz the sound falls away. That takes the hardest edge off the square waves.
+
+Each of the three is the simplest filter there is: one resistor and one capacitor. Such a filter is described by one number, the frequency at which it has turned the sound down by about a third. It needs to remember only the last sample that went in and the last that came out.
+
+```js
+function makeFilter(hertz, keepsHigh) {
+  const share = 1 / (1 + 2 * Math.PI * hertz / SAMPLE_RATE);
+  let before = 0, after = 0;
+  return sample => {
+    after = keepsHigh ? share * (after + sample - before) : after + (1 - share) * (sample - after);
+    before = sample;
+    return after;
+  };
+}
+
+const circuit = [makeFilter(90, true), makeFilter(440, true), makeFilter(14000, false)];
+
+function speaker(sound) {
+  for (let n = 0; n < sound.length; n++) for (const filter of circuit) sound[n] = filter(sound[n]);
+}
+```
+
+The filter that keeps high sounds looks at how much the input has *changed* since the last sample, adds that to what it last said, and lets the total leak away a little. A steady input stops changing, so nothing is added and the leak takes the output to zero. The filter that keeps low sounds does the opposite. It moves part of the way from what it last said towards the input, so it cannot follow anything that wiggles quickly.
+
+`speaker` passes a batch of samples through all three, in place. `playSamples` in "Turning it on" calls it on each frame's sound just before handing it to the browser. The machine's own `samples` are left as the chip made them until then, which is what the tests want to measure.
+
+These are the numbers for the American console. The Japanese one has a simpler circuit: one filter that blocks the steady level, at 37 hertz, and nothing else. The same tune has more bass on a Japanese machine, and people who grew up on either side tend to think theirs is the right one.
+
 ## Fifty hertz
 
 Everything so far describes the console sold in Japan and the Americas. The one sold in Europe and Australia from 1986 looks the same and is a different machine inside, because the televisions were different.
@@ -2996,7 +3166,7 @@ function chooseRegion(name) {
 }
 ```
 
-The two swaps in the middle are the promise made at the end of "Tint and grey". The European picture chip has its red and green tint switches crossed, so we cross the tables, both the table of colours and the table of signals behind it.
+The two swaps in the middle are the promise made at the end of "Where the colours come from". The European picture chip has its red and green tint switches crossed, so we cross the tables, both the table of colours and the table of signals behind it.
 
 The last two lines are housekeeping. The beam might be on line 300 of a frame that now has 262, and the count of dots owed was worked out at the old rate.
 
@@ -3028,8 +3198,9 @@ The sound chip is woken ten cycles before the processor. The processor spends it
 
 ```js
 function insertCartridge(file, savedGame) {
-  cartridge = readCartridge(file);
-  board = makeBoard(cartridge);
+  const inserted = readCartridge(file);
+  board = makeBoard(inserted);                          // a file we cannot play stops here, and the old cartridge stays in
+  cartridge = inserted;
   if (savedGame && savedGame.length === cartridge.saveMemory.length) cartridge.saveMemory.set(savedGame);
   chooseRegion(regionOf(file));
   memory.fill(0);
@@ -3039,6 +3210,8 @@ function insertCartridge(file, savedGame) {
   ppu.control = ppu.mask = ppu.status = 0;
   ppu.camera = ppu.nextCamera = ppu.fineX = 0;
   ppu.halfWritten = false;
+  wires = ppu.echo = 0;
+  landingDot = -1;
   wakeSoundChip(0);
   Object.assign(sampler, { level: 0, interrupt: false, hasByte: false, silent: true, bitsLeft: 8 });
   cpu.a = cpu.x = cpu.y = cpu.sp = 0;
@@ -3111,39 +3284,34 @@ requestAnimationFrame(tick);
 Browsers do not let a page make noise until the reader asks for it, so sound starts when the Sound button is pressed. After each frame we wrap that frame's samples in a small buffer and schedule it to play immediately after the previous one.
 
 ```js host
-let audio = null, speaker = null, soundOn = false, soundClock = 0;
+let audio = null, soundOn = false, soundClock = 0;
 
 function playSamples() {
   const ready = soundOn && audio.state === "running" && samples.length > 0;
   if (!ready || soundClock > audio.currentTime + 0.25) { samples.length = 0; return; }
 
+  speaker(samples);
   const buffer = audio.createBuffer(1, samples.length, SAMPLE_RATE);
   buffer.getChannelData(0).set(samples);
   samples.length = 0;
 
   const source = audio.createBufferSource();
   source.buffer = buffer;
-  source.connect(speaker);
+  source.connect(audio.destination);
   soundClock = Math.max(soundClock, audio.currentTime + 0.04);
   source.start(soundClock);
   soundClock += buffer.duration;
 }
 
 document.getElementById("sound").addEventListener("click", event => {
-  if (!audio) {
-    audio = new AudioContext({ sampleRate: SAMPLE_RATE });
-    speaker = audio.createBiquadFilter();
-    speaker.type = "highpass";
-    speaker.frequency.value = 40;
-    speaker.connect(audio.destination);
-  }
+  if (!audio) audio = new AudioContext({ sampleRate: SAMPLE_RATE });
   soundOn = !soundOn;
   if (soundOn) audio.resume(); else audio.suspend();
   event.target.textContent = soundOn ? "Sound off" : "Sound on";
 });
 ```
 
-The filter removes the steady offset in the chip's output, which a loudspeaker cannot play and which would otherwise thump every time the sound starts or stops.
+On their way out the samples pass through `speaker`, which belongs to "What the speaker does to it". Among other things it removes the steady offset in the chip's output, which a loudspeaker cannot play and which would otherwise thump every time the sound starts or stops.
 
 ### Buttons
 
@@ -3179,9 +3347,7 @@ const note = document.getElementById("note");
 
 async function loadFile(file) {
   try {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    insertCartridge(bytes, recallSave(bytes));
-    forgetMoments();
+    changeCartridge(new Uint8Array(await file.arrayBuffer()));
     if (/\((E|Europe|PAL|Australia)\b/i.test(file.name)) chooseRegion("europe");
     note.textContent = "Playing " + file.name;
     showRegion();
@@ -3247,12 +3413,6 @@ function fingerprint(bytes) {
   return print.toString(16);
 }
 
-function recallSave(file) {
-  saveKey = "literate-nes:" + fingerprint(file);
-  try { lastSaved = localStorage.getItem(saveKey) || ""; } catch (refused) { lastSaved = ""; }
-  return lastSaved ? Uint8Array.from(atob(lastSaved), letter => letter.charCodeAt(0)) : null;
-}
-
 function keepSave() {
   const memory = batteryMemory();
   if (!memory) return;
@@ -3261,13 +3421,26 @@ function keepSave() {
   try { localStorage.setItem(saveKey, text); lastSaved = text; } catch (refused) {}
 }
 
+function changeCartridge(file) {
+  keepSave();                                          // the cartridge coming out keeps what it has
+  const key = "literate-nes:" + fingerprint(file);
+  let text = "";
+  try { text = localStorage.getItem(key) || ""; } catch (refused) {}
+  insertCartridge(file, text ? Uint8Array.from(atob(text), letter => letter.charCodeAt(0)) : null);
+  saveKey = key;                                       // only now: a file that was refused never gets this far
+  lastSaved = text;
+  forgetMoments();
+}
+
 setInterval(keepSave, 3000);
 addEventListener("pagehide", keepSave);
 ```
 
 A real cartridge saves at the instant the game writes, because the write *is* the save. We look every three seconds and once more as the page closes, and write only if something changed. Some browsers refuse the store altogether, in a private window for instance. Then the battery is flat, and the game plays on without it.
 
-`loadFile` in the last chapter calls `recallSave` before it inserts a cartridge. The save never leaves your browser, and nothing but this page can read it.
+Three seconds is long enough to lose something, so there is a third moment to look: when a cartridge comes out. Every cartridge on this page goes in through `changeCartridge`, whether it was chosen as a file, dragged onto the screen or swapped by a button. It keeps the old cartridge's memory first, under the old cartridge's name, and takes up the new name only once the new cartridge is in. The order matters twice. Change the name first and the last three seconds of the old game are written nowhere. Change it before a file that turns out not to be a cartridge, and the old game goes on playing while its saves are filed under the wrong name.
+
+`forgetMoments` belongs to "Stopping time": a new cartridge has no past to rewind into. The save never leaves your browser, and nothing but this page can read it.
 
 ## The light gun and a second player
 
@@ -3373,7 +3546,7 @@ function freeze() {
     region, parts: parts(), wiring: board.mirroring, asking: board.wantsInterrupt, private: board.freeze(),
     loose: [controllers[0].cells, controllers[1].cells, latchOpen,
             beat, beatTimer, fiveBeats, metronomeInterrupt, metronomeIsQuiet, soundDone, sampleClock, evenCycle,
-            frameIsOdd, wireIsHigh, blankIsQuiet, shortlisted, zeroIsListed, overflowAt],
+            frameIsOdd, wireIsHigh, blankIsQuiet, shortlisted, zeroIsListed, overflowAt, wires, landingDot, landingCamera],
   });
 }
 
@@ -3394,7 +3567,7 @@ function thaw(frozen) {
   board.thaw(moment.private);
   [controllers[0].cells, controllers[1].cells, latchOpen,
    beat, beatTimer, fiveBeats, metronomeInterrupt, metronomeIsQuiet, soundDone, sampleClock, evenCycle,
-   frameIsOdd, wireIsHigh, blankIsQuiet, shortlisted, zeroIsListed, overflowAt] = moment.loose;
+   frameIsOdd, wireIsHigh, blankIsQuiet, shortlisted, zeroIsListed, overflowAt, wires, landingDot, landingCamera] = moment.loose;
   lineIsStale = true;
 }
 ```
@@ -3480,7 +3653,7 @@ const simpleModes = { 0x20: "abs", 0x4C: "abs", 0x6C: "ind", 0x93: "izy", 0x9B: 
 
 function peek(address) {
   if (address < 0x2000) return memory[address & 0x07FF];
-  return address < 0x4020 ? 0 : board.cpuRead(address);
+  return address < 0x4020 ? 0 : board.cpuRead(address) ?? 0;
 }
 
 function describe(address) {
@@ -3598,6 +3771,72 @@ inside.addEventListener("toggle", paint);
 `writeListing` puts the registers, the beam's position and the next eight instructions into text. The button under it pauses the machine and runs exactly one instruction, then brings the other two chips level so that every view is true to that instant.
 
 `showInside` is called by `paint` after every frame, and does nothing while the panel is shut, so the views cost nothing until they are opened.
+
+## Cheat codes
+
+In 1990 a small plastic wedge went on sale that plugged into the console, with the game plugged into the back of it. The player typed in a code of six or eight letters from a booklet, and the game was changed: more lives, higher jumps, a different starting level. Nintendo went to court to stop it and lost.
+
+The wedge did the least that a thing in that position could do. It sat on the wires between the processor and the cartridge and watched the addresses go by. When the processor asked for one particular address in the program, the wedge answered in the cartridge's place, with a byte of its own. That is all a code is: an address, and a byte to give there.
+
+### Reading a code
+
+Sixteen letters stand for the numbers 0 to 15, so each letter is four bits. Six letters are twenty-four bits: fifteen for an address in the cartridge's half of the map, eight for the byte, and one that says whether two more letters follow. The bits are stirred, so that a code does not look like an address and two codes for neighbouring bytes do not look alike. Each letter gives its low three bits to one number and its top bit to the number its neighbour belongs to.
+
+```js
+const cheatLetters = "APZLGITYEOXUKSVN";
+
+function readCheat(code) {
+  const n = [...code.toUpperCase()].map(letter => cheatLetters.indexOf(letter));
+  if ((n.length !== 6 && n.length !== 8) || n.includes(-1)) throw new Error("A code is six or eight of the letters " + cheatLetters + ".");
+  const last = n[n.length - 1];
+  return {
+    address: 0x8000 | ((n[3] & 7) << 12) | ((n[5] & 7) << 8) | ((n[4] & 8) << 8) | ((n[2] & 7) << 4) | ((n[1] & 8) << 4) | (n[4] & 7) | (n[3] & 8),
+    value: ((n[1] & 7) << 4) | ((n[0] & 8) << 4) | (n[0] & 7) | (last & 8),
+    wanted: n.length === 8 ? ((n[7] & 7) << 4) | ((n[6] & 8) << 4) | (n[6] & 7) | (n[5] & 8) : -1,
+  };
+}
+```
+
+An eight-letter code carries one more byte, `wanted`. It exists because of "Bigger cartridges". On a board that slides its windows, the address `$A005` is a different byte of the program from one moment to the next, and a code that changed all of them would wreck the game. So the longer code says what the byte ought to be before it is changed. The wedge compares, and answers only when the cartridge was about to say that.
+
+### Putting it in
+
+Our wedge goes where the real one went: between the processor and the board. `read` in "Wires that remember" asks `board.cpuRead` for every byte of the program. We take that function away and leave another in its place, which asks the old one and usually passes the answer on.
+
+```js
+function enterCheat(code) {
+  const { address, value, wanted } = readCheat(code);
+  const honest = board.cpuRead;
+  board.cpuRead = asked => {
+    const byte = honest.call(board, asked);
+    return asked === address && (wanted < 0 || byte === wanted) ? value : byte;
+  };
+}
+```
+
+The wedge had room for three codes. Each call here wraps the one before, so there is room for as many as you like. They last as long as the board does, which is until the next cartridge goes in. Reset leaves them alone, and so does going back in time, since a moment from "Stopping time" is poured into the same board.
+
+The listing in "Looking inside" reads the program through the same function, so it shows the changed instruction and not the one in the ROM.
+
+```js host
+document.getElementById("cheat").addEventListener("click", () => {
+  const code = (prompt("A code of six or eight letters. For the first cartridge, try PAYALA or GTAEAP.") || "").trim();
+  try {
+    if (code) { enterCheat(code); note.textContent = "Code " + code.toUpperCase() + " is in until the next cartridge"; }
+  } catch (problem) {
+    note.textContent = problem.message;
+  }
+  canvas.focus();
+});
+```
+
+### Where codes come from
+
+Nobody at the company had the games' source. They did what "Looking inside" lets you do: ran the game, found the place in memory where the lives were kept, and then looked through the program for the instruction that took one away.
+
+The best-known code of all is `SXIOPO`, for Super Mario Bros. It reads as address `$91D9`, byte `$AD`. At that address the game has the three bytes `CE 5A 07`, which is `DEC $075A`: take one from the number of lives. `$AD` in place of `$CE` makes it `LDA $075A`, which looks at the number of lives and leaves it alone. The instruction is the same length, so everything after it still lines up. Most codes are like this. They change one opcode into a harmless one of the same size, or change the number in an instruction such as `LDA #$03`.
+
+The appendix cartridge has no lives to lose, but it can be cheated all the same. Its program says `LDA #$02` where it chooses the ball's tile, and the `$02` sits at address `$8073`. The code for *byte `$01` at `$8073`* is `PAYALA`, and with it the ball is a brick. `GTAEAP` reaches into the routine that beeps and raises the note by an octave.
 
 ## An assembler
 
@@ -3997,7 +4236,7 @@ The program is assembled for address `$8000`, but the vectors are fetched from `
 The last block of the page's own code pushes the cartridge in and lets the clock run. This is the line that started the ball you have been watching since the first page.
 
 ```js host
-insertCartridge(demoCartridge());
+changeCartridge(demoCartridge());
 playing = true;
 ```
 
@@ -4817,8 +5056,7 @@ let flying = false;
 
 swap.addEventListener("click", () => {
   flying = !flying;
-  insertCartridge(flying ? flightCartridge() : demoCartridge());
-  forgetMoments();
+  changeCartridge(flying ? flightCartridge() : demoCartridge());
   swap.textContent = flying ? "First cartridge" : "Second cartridge";
   note.textContent = flying ? "Playing the second cartridge: arrows fly, X is faster" : "Playing the cartridge built in the appendix";
   canvas.focus();
@@ -4840,7 +5078,7 @@ First the tests need a way in. This is the last block of the machine. Where ther
 ```js
 if (typeof module !== "undefined") module.exports = {
   insertCartridge, pressReset, runFrame, step, hold, read, write, runSound, runPictureChip, chooseRegion,
-  batteryMemory, freeze, thaw, describe, assemble, drawTile, demoCartridge, flightCartridge, television, sent, startOfWave,
+  batteryMemory, freeze, thaw, describe, readCheat, enterCheat, assemble, drawTile, demoCartridge, flightCartridge, television, speaker, sent, startOfWave,
   cpu, ppu, beam, gun, memory, screen, samples, instructions, tints,
   getBoard: () => board,
 };
@@ -4888,6 +5126,63 @@ check("the book weaves a page that contains the whole machine", () => {
   assert.ok(!page.slice(page.lastIndexOf("<script>")).includes("freshMachine"), "test code leaked into the page's script");
   const machine = fs.readFileSync(path.join(__dirname, "nes.js"), "utf8");
   assert.ok(!machine.includes("document."), "host code leaked into nes.js");
+});
+```
+
+The page's own glue cannot be loaded the way the machine is, because it expects a browser around it. So the next test builds the least browser that will do: a document whose every element says yes to everything, a store that is a plain table, and a note of who is listening for which click. Then it runs the page's script inside that.
+
+It checks the promise from "Batteries" at its weakest moment. A game writes to its battery memory, and before the three seconds are up the cartridge is changed, first by the button and then by a file. Each time the memory must already be in the store when the new cartridge starts. A file that is not a cartridge is tried as well, and must not disturb the game that is still in.
+
+```js test
+function openPage() {
+  const page = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  const wrapped = page.slice(page.lastIndexOf("<script>") + 8, page.lastIndexOf("</script>"));
+  const script = wrapped.slice(wrapped.indexOf("{") + 1, wrapped.lastIndexOf("}"));   // out of its wrapper, so we can reach in
+  const store = new Map(), listeners = {}, elements = {};
+  const anything = () => new Proxy(function () {}, { get: (_, name) => name === Symbol.toPrimitive ? () => "" : anything(), apply: () => anything() });
+  const element = id => elements[id] ||= new Proxy({}, {
+    get(_, name) {
+      if (name === "addEventListener") return (kind, heard) => { listeners[id + "." + kind] = heard; };
+      if (name === "getContext") return () => ({ createImageData: () => ({ data: new Uint8ClampedArray(256 * 240 * 4) }), putImageData() {} });
+      return anything();
+    },
+    set: () => true,
+  });
+  const window = {
+    document: { getElementById: element, querySelector: element, querySelectorAll: () => [], addEventListener() {}, createElement: element },
+    localStorage: { getItem: key => store.get(key) ?? null, setItem: (key, text) => store.set(key, text) },
+    requestAnimationFrame() {}, setInterval() {}, addEventListener() {}, navigator: { getGamepads: () => [] },
+    atob, btoa, console, Uint8Array, Uint32Array, Float32Array, Math,
+  };
+  require("node:vm").runInNewContext(script, window);
+  return { window, store, click: id => listeners[id + ".click"]({ target: element(id), preventDefault() {} }) };
+}
+
+check("changing the cartridge keeps the save of the one that comes out", async () => {
+  const { window, store, click } = openPage();
+  const game = numberedCartridge(0, 2, 8), other = numberedCartridge(0, 2, 8);
+  game[6] |= 0x02;
+  other[6] |= 0x02;
+  other[20] = 1;                                        // one byte apart, so a different fingerprint
+  const asFile = (bytes, name) => ({ name, arrayBuffer: async () => bytes.buffer });
+  const saved = () => [...store.values()].map(text => atob(text).charCodeAt(0));
+
+  await window.loadFile(asFile(game, "game.nes"));
+  window.write(0x6000, 0x5A);
+  click("swap");                                        // the button, before any timer has gone off
+  assert.deepStrictEqual(saved(), [0x5A], "the button lost the save");
+
+  await window.loadFile(asFile(game, "game.nes"));
+  assert.strictEqual(window.read(0x6000), 0x5A, "the save did not come back");
+  window.write(0x6000, 0x77);
+  await window.loadFile(asFile(other, "other.nes"));    // another file, again before any timer
+  assert.deepStrictEqual(saved(), [0x77], "choosing a file lost the save");
+
+  window.write(0x6000, 0x11);
+  await window.loadFile(asFile(new Uint8Array(64), "not a cartridge"));
+  window.write(0x6000, 0x22);
+  click("swap");
+  assert.deepStrictEqual(saved().sort((a, b) => a - b), [0x22, 0x77], "a refused file sent the save to the wrong place");
 });
 ```
 
@@ -5008,7 +5303,7 @@ check("a cartridge can say it wants the European console", () => {
 
 ### Cartridges made for the test
 
-Most boards cannot be tested with the appendix cartridge, which is too small to have banks. So the tests build their own: every 8K of program is filled with its own bank number, and every 1K of pictures likewise. Read any address and the byte that comes back says which bank is showing there.
+Most boards cannot be tested with the appendix cartridge, which is too small to have banks. So the tests build their own: every 8K of program is filled with its own bank number, and every 1K of pictures likewise. Read any address and the byte that comes back says which bank is showing there. `machineOn` puts such a cartridge into a fresh machine, and `showing` reads off what its windows hold.
 
 ```js test
 function numberedCartridge(boardNumber, programBanks, pictureBanks) {
@@ -5017,6 +5312,12 @@ function numberedCartridge(boardNumber, programBanks, pictureBanks) {
   for (let bank = 0; bank < programBanks; bank++) file.fill(bank, 16 + bank * 8192, 16 + (bank + 1) * 8192);
   for (let bank = 0; bank < pictureBanks; bank++) file.fill(bank, 16 + programBanks * 8192 + bank * 1024, 16 + programBanks * 8192 + (bank + 1) * 1024);
   return file;
+}
+
+function machineOn(boardNumber, programBanks, pictureBanks) {
+  const nes = freshMachine();
+  nes.insertCartridge(numberedCartridge(boardNumber, programBanks, pictureBanks));
+  return nes;
 }
 
 function showing(nes) {
@@ -5047,8 +5348,7 @@ check("a battery keeps its memory from one insertion to the next", () => {
 });
 
 check("board 7 swaps all the program and picks one table", () => {
-  const nes = freshMachine();
-  nes.insertCartridge(numberedCartridge(7, 32, 0));
+  const nes = machineOn(7, 32, 0);
   nes.write(0x8000, 0x13);
   assert.deepStrictEqual(showing(nes).program, [12, 13, 14, 15]);
   assert.strictEqual(showing(nes).mirroring, "high");
@@ -5058,27 +5358,23 @@ check("board 7 swaps all the program and picks one table", () => {
 });
 
 check("boards 11, 34 and 66 unpack one byte into program and pictures", () => {
-  let nes = freshMachine();
-  nes.insertCartridge(numberedCartridge(11, 16, 64));
+  let nes = machineOn(11, 16, 64);
   nes.write(0x8000, 0x52);
   assert.deepStrictEqual(showing(nes).program, [8, 9, 10, 11]);
   assert.deepStrictEqual(showing(nes).pictures, [40, 41, 42, 43, 44, 45, 46, 47]);
 
-  nes = freshMachine();
-  nes.insertCartridge(numberedCartridge(66, 16, 32));
+  nes = machineOn(66, 16, 32);
   nes.write(0x8000, 0x31);
   assert.deepStrictEqual(showing(nes).program, [12, 13, 14, 15]);
   assert.deepStrictEqual(showing(nes).pictures, [8, 9, 10, 11, 12, 13, 14, 15]);
 
-  nes = freshMachine();
-  nes.insertCartridge(numberedCartridge(34, 16, 0));
+  nes = machineOn(34, 16, 0);
   nes.write(0x8000, 2);
   assert.deepStrictEqual(showing(nes).program, [8, 9, 10, 11]);
 });
 
 check("board 71 listens only at the top of the address space", () => {
-  const nes = freshMachine();
-  nes.insertCartridge(numberedCartridge(71, 32, 0));
+  const nes = machineOn(71, 32, 0);
   assert.deepStrictEqual(showing(nes).program, [0, 1, 30, 31]);
   nes.write(0x8000, 5);
   assert.deepStrictEqual(showing(nes).program, [0, 1, 30, 31]);
@@ -5087,8 +5383,7 @@ check("board 71 listens only at the top of the address space", () => {
 });
 
 check("board 9 swaps sheets when the picture chip fetches tile $FD or $FE", () => {
-  const nes = freshMachine();
-  nes.insertCartridge(numberedCartridge(9, 16, 128));
+  const nes = machineOn(9, 16, 128);
   assert.deepStrictEqual(showing(nes).program, [0, 13, 14, 15]);
   nes.write(0xA000, 7);
   assert.deepStrictEqual(showing(nes).program, [7, 13, 14, 15]);
@@ -5134,8 +5429,7 @@ function cyclesUntilInterrupt(nes) {
 }
 
 check("boards 24 and 26 swap banks, count, and play three more voices", () => {
-  const nes = freshMachine();
-  nes.insertCartridge(numberedCartridge(24, 32, 64));
+  const nes = machineOn(24, 32, 64);
   nes.write(0x8000, 3); nes.write(0xC000, 9);
   assert.deepStrictEqual(showing(nes).program, [6, 7, 9, 31]);
   nes.write(0xD002, 40); nes.write(0xE003, 50);
@@ -5156,15 +5450,13 @@ check("boards 24 and 26 swap banks, count, and play three more voices", () => {
   nes.write(0xF000, 0xFE); nes.write(0xF001, 0x02);                 // count 2 lines
   assert.ok(Math.abs(cyclesUntilInterrupt(nes) - 2 * 341 / 3) <= 1);
 
-  const crossed = freshMachine();
-  crossed.insertCartridge(numberedCartridge(26, 32, 64));
+  const crossed = machineOn(26, 32, 64);
   crossed.write(0xD001, 40);
   assert.strictEqual(showing(crossed).pictures[2], 40, "board 26 has two address wires crossed");
 });
 
 check("board 69 swaps banks, counts cycles, and plays three more voices", () => {
-  const nes = freshMachine();
-  nes.insertCartridge(numberedCartridge(69, 32, 64));
+  const nes = machineOn(69, 32, 64);
   const set = (choice, value) => { nes.write(0x8000, choice); nes.write(0xA000, value); };
   set(9, 5); set(10, 6); set(11, 7);
   assert.deepStrictEqual(showing(nes).program, [5, 6, 7, 31]);
@@ -5201,8 +5493,7 @@ function demoOnBoard5(nes) {
 }
 
 check("board 5 rearranges program, memory and pictures four ways each", () => {
-  const nes = freshMachine();
-  nes.insertCartridge(numberedCartridge(5, 64, 256));
+  const nes = machineOn(5, 64, 256);
   assert.strictEqual(nes.read(0xE000), 63, "the last bank is at the top when the power comes on");
   nes.write(0x5100, 3); nes.write(0x5114, 0x85); nes.write(0x5115, 0x86); nes.write(0x5116, 0x87); nes.write(0x5117, 0x88);
   assert.deepStrictEqual(showing(nes).program, [5, 6, 7, 8]);
@@ -5234,8 +5525,7 @@ check("board 5 rearranges program, memory and pictures four ways each", () => {
 });
 
 check("board 5 has a table of its own and a table that is all one tile", () => {
-  const nes = freshMachine();
-  nes.insertCartridge(numberedCartridge(5, 64, 256));
+  const nes = machineOn(5, 64, 256);
   const tableByte = address => { nes.write(0x2006, address >> 8); nes.write(0x2006, address & 0xFF); nes.read(0x2007); return nes.read(0x2007); };
   nes.write(0x5105, 0xE4);                                          // the four positions show tables 0, 1, the board's own, the filled one
   nes.write(0x5106, 0x42); nes.write(0x5107, 2);
@@ -5315,6 +5605,85 @@ check("a frozen moment thaws into the same future", () => {
   nes.thaw(moment);
   for (let frame = 0; frame < 90; frame++) nes.runFrame();
   assert.strictEqual(fingerprint(), future);
+});
+```
+
+The camera in mid-line. The test draws one solid tile into an empty table, waits for the beam to be a hundred dots along line 50, and points the camera at that tile. On a console the tile appears two columns ahead of the beam and nowhere else on the line. On the line below it is at the left edge, because that is where a line starts.
+
+```js test
+check("a new address in mid-line takes hold where the beam is, not at the left edge", () => {
+  const nes = machineOn(0, 2, 0);                                   // no picture ROM, so the tiles are ours to draw
+  const fill = (address, bytes) => {
+    nes.write(0x2006, address >> 8);
+    nes.write(0x2006, address & 0xFF);
+    for (const byte of bytes) nes.write(0x2007, byte);
+  };
+  fill(0x0010, new Array(8).fill(0xFF));                            // tile 1 is solid colour 1
+  fill(0x2283, [1]);                                                // and sits alone at row 20, column 3
+  fill(0x3F00, [0x0F, 0x30]);                                       // black backdrop, white tile
+  fill(0x2000, []);
+  nes.write(0x2001, 0x0A);
+
+  const tick = () => { nes.cpu.clock++; nes.runPictureChip(); };
+  while (nes.beam.y !== 50 || nes.beam.dot < 100) tick();
+  const column = ((nes.beam.dot - 1) >> 3) + 2;
+  fill(0x0283, []);                                                 // the same tile, as a place for the camera
+  while (nes.beam.y !== 52) tick();
+
+  const white = nes.tints[0][0x30];
+  const lit = y => Array.from({ length: 256 }, (_, x) => x).filter(x => nes.screen[y * 256 + x] === white);
+  const eight = from => Array.from({ length: 8 }, (_, n) => from + n);
+  assert.deepStrictEqual(lit(49), [], "the line above saw nothing");
+  assert.deepStrictEqual(lit(50), eight(column * 8), "the tile should appear two columns ahead of the beam");
+  assert.deepStrictEqual(lit(51), eight(0), "and at the left edge on the next line");
+});
+```
+
+The speaker. A steady level must die away to nothing, a note near the middle of the keyboard must come through nearly whole, and a deep hum must mostly be lost.
+
+```js test
+check("the speaker blocks a steady level, thins the bass and passes a tune", () => {
+  const heard = hertz => {
+    const { speaker } = freshMachine();
+    const sound = Array.from({ length: 44100 }, (_, n) => hertz ? Math.sin(2 * Math.PI * hertz * n / 44100) : 0.5);
+    speaker(sound);
+    return Math.max(...sound.slice(22050).map(Math.abs));           // how loud, once it has settled
+  };
+  assert.ok(heard(0) < 0.001, "a steady level came through: " + heard(0));
+  assert.ok(heard(1000) > 0.85 && heard(1000) < 1, "a tune was changed too much: " + heard(1000));
+  assert.ok(heard(55) < 0.1, "the lowest bass should be nearly gone: " + heard(55));
+  assert.ok(heard(220) > heard(110) && heard(110) > heard(55), "lower should be quieter");
+});
+```
+
+Cheat codes. The two codes that decode correctly here are the ones every description of the scheme uses as its examples. Then the code this book made up for its own cartridge has to turn the ball into a brick, and a long code on a board with windows has to wait for the right bank.
+
+```js test
+check("a cheat code changes one byte of the program, and only the byte it means", () => {
+  const nes = freshMachine();
+  assert.deepStrictEqual(nes.readCheat("SXIOPO"), { address: 0x91D9, value: 0xAD, wanted: -1 });
+  assert.deepStrictEqual(nes.readCheat("zexpygla"), { address: 0x94A7, value: 0x02, wanted: 0x03 });
+  assert.throws(() => nes.readCheat("HELLO"), /six or eight/);
+
+  nes.insertCartridge(nes.demoCartridge());
+  for (let frame = 0; frame < 5; frame++) nes.runFrame();
+  assert.strictEqual(nes.ppu.sprites[1], 2, "the ball should start as tile 2");
+  const around = [nes.read(0x8072), nes.read(0x8074)];
+  nes.enterCheat("PAYALA");
+  nes.enterCheat("GTAEAP");
+  nes.runFrame();
+  assert.strictEqual(nes.ppu.sprites[1], 1, "the ball should now be the brick");
+  assert.deepStrictEqual([nes.read(0x8072), nes.read(0x8074)], around, "the bytes either side are untouched");
+  assert.strictEqual(nes.describe(0x8072).text, "LDA #$01", "the listing shows the cheated instruction");
+  assert.strictEqual(nes.read(0x8108), 0x64, "an earlier code still holds after a later one");
+
+  nes.insertCartridge(numberedCartridge(2, 8, 0));
+  assert.strictEqual(nes.read(0x8073), 0, "a new cartridge has no codes in it");
+  nes.enterCheat("OPEZIALE");                                       // $99 at $A005, but only over a $03
+  assert.strictEqual(nes.read(0xA005), 1, "bank 1 is showing, so the code keeps quiet");
+  nes.write(0x8000, 1);
+  assert.strictEqual(nes.read(0xA005), 0x99, "bank 3 is showing, so the code speaks");
+  assert.strictEqual(nes.read(0xA006), 3);
 });
 ```
 
@@ -5500,7 +5869,7 @@ function knownToFail(folder, names, why, run = runBlargg, region = "america") {
 }
 ```
 
-**The processor.** Every instruction, official or not, gives the right answer and takes the right number of cycles, branches included. Interrupts arrive on the cycle "The last cycle of an instruction" says they do.
+**The processor.** Every instruction, official or not, gives the right answer and takes the right number of cycles, branches included. Interrupts arrive on the cycle "The last cycle of an instruction" says they do. The wasted reads are made, and a program can run at addresses where nothing answers, fed by whatever the wires remember.
 
 ```js test
 passes("instr_test-v5", ["official_only", "all_instrs"], "every instruction behaves");
@@ -5509,7 +5878,8 @@ passes("branch_timing_tests", ["1.Branch_Basics", "2.Backward_Branch", "3.Forwar
 passes("cpu_interrupts_v2/rom_singles", ["1-cli_latency", "2-nmi_and_brk", "3-nmi_and_irq", "4-irq_and_dma", "5-branch_delays_irq"],
        "interrupts are noticed one cycle before an instruction ends");
 passes("cpu_dummy_writes", ["cpu_dummy_writes_oam"], "a modify instruction writes twice");
-knownToFail("cpu_dummy_reads", ["cpu_dummy_reads"], "the processor's wasted reads are not made", runCode);
+passes("cpu_dummy_reads", ["cpu_dummy_reads"], "a read one page short is made before the right one", runOnScreen);
+passes("cpu_exec_space", ["test_cpu_exec_space_apu", "test_cpu_exec_space_ppuio"], "a program can run where nothing answers, or out of a mailbox");
 ```
 
 **The reset button.** Pressing it leaves the registers and memory as they were, moves the stack pointer down three, silences the sound chip and restarts its metronome with the setting it had.
@@ -5520,7 +5890,7 @@ passes("apu_reset", ["4015_cleared", "4017_timing", "4017_written", "irq_flag_cl
        "the reset button restarts the sound chip");
 ```
 
-**The picture chip.** Sprite zero is hit on the right dot. The eight-sprite search behaves like the chip's, bug included. The vertical blank begins and ends on the right dot, a read that races it is settled the way a console settles it, and every other frame is one dot short.
+**The picture chip.** Sprite zero is hit on the right dot. The eight-sprite search behaves like the chip's, bug included. The vertical blank begins and ends on the right dot, a read that races it is settled the way a console settles it, and every other frame is one dot short. A mailbox with nothing to say echoes the last byte, and forgets it in about half a second.
 
 ```js test
 passes("sprite_hit_tests_2005.10.05", ["01.basics", "02.alignment", "03.corners", "04.flip", "05.left_clip", "06.right_edge", "07.screen_bottom",
@@ -5530,7 +5900,9 @@ passes("blargg_ppu_tests_2005.09.15b", ["palette_ram", "sprite_ram", "vram_acces
 passes("oam_read", ["oam_read"], "the sprite list can be read back");
 passes("ppu_vbl_nmi/rom_singles", ["01-vbl_basics", "02-vbl_set_time", "03-vbl_clear_time", "04-nmi_control", "05-nmi_timing", "06-suppression",
        "07-nmi_on_timing", "08-nmi_off_timing", "09-even_odd_frames", "10-even_odd_timing"], "the vertical blank and its interrupt");
-knownToFail("ppu_open_bus", ["ppu_open_bus"], "a mailbox that has nothing to say should echo the last byte it carried");
+passes("ppu_open_bus", ["ppu_open_bus"], "a mailbox that has nothing to say echoes the last byte it carried");
+passes("ppu_read_buffer", ["test_ppu_read_buffer"], "reading picture memory is one step late, and the palette is not");
+passes("oam_stress", ["oam_stress"], "the sprite list survives being read and written in every order");
 ```
 
 **The sound chip.** Note lengths, the metronome and its interrupt to the cycle, the fifth voice and its speeds, on both consoles. Two cartridges for each console are known gaps. They write to a voice on the very cycle the metronome ticks, where the chip ticks first and then takes the write, and we do it the other way round.
@@ -5593,18 +5965,59 @@ What these tests cannot say is that a game *looks* right. A cartridge that print
 A reader who wants to keep going should know exactly where the edges are. Where a test cartridge marks the edge, "How we know it works" has it listed as a known gap.
 
 - **The jam.** The twelve opcodes that freeze a real processor are treated as pauses, and the seven unstable ones always give their most common answer.
-- **The camera in mid-line.** The picture chip is brought up to the exact dot whenever the processor looks at it, but a line is still composed in one go. A new address written to `$2006` in the middle of a visible line takes hold from the left edge of what is still to be drawn, where a console carries on from the tile the beam had reached.
-- **Wasted reads.** A real processor reads memory on every cycle, including the cycles in which it is only working something out, and some of those reads land on the wrong address before the right one. Aimed at a mailbox, a wasted read counts. Ours are not made.
-- **Wires that remember.** Reading an address where nothing answers gives, on a console, whatever was last on the wires. Here it gives zero, except for the one case in "Eight buttons, one wire".
+- **The tile at a join.** A new address written to `$2006` in the middle of a line takes hold in the right column, but the one tile the chip was fetching at that instant is given to the new address whole, where a console can show a mixture of the two.
+- **The harmless wasted reads.** The processor's wasted reads are made where one could land on a mailbox. The ones that can only land on the pile or the zero page are skipped.
 - **Writes on the tick.** A write to a sound voice on the very cycle the metronome ticks is taken before the tick. The chip ticks first.
 - **How the fifth voice steals.** Fetching a sample byte costs the processor four cycles here. On a console it costs up to four, depending on what the processor was doing, and if it lands on a read of the controller it can make the controller lose a button. Games that play samples read the controller twice and compare for that reason.
 - **The rest of some boards.** Board 1 is the common kind: the few cartridges with 512K of program, or more than 8K of memory, borrow spare bits of its picture registers, and we do not lend them. Board 5 has no sound and cannot split the screen sideways. Board 69 plays tones without noise or envelopes. Boards 24 and 26 ignore the less common ways of arranging their picture banks. Board 4 is the commoner of two versions of its chip. None of the four boards from "Sound on the cartridge" and "The biggest board" has been checked against a real game.
 - **Other boards.** Fifteen kinds of cartridge are built. There were over two hundred, among them two more with sound chips, one of which is a small FM synthesiser.
 - **Other things to plug in.** Two controllers and a light gun are all there is: no four-player adapter, no paddle, no keyboard, no disk drive.
-- **A better television.** "What the television does to it" plays a plain set with the simplest filter, at one colour for each pixel, and uses the American signal for both consoles.
+- **A better television.** "What the television does to it" plays a plain set with the simplest filter, at one colour for each pixel, and uses the American signal for both consoles. The speaker's three filters are the American console's as well.
 - **Keeping a moment.** Saved moments and the rewind pile are lost when the page is closed.
 
-Each of these is a self-contained piece of work, and the structure of the book shows where it would go. The biggest is the second: making `composeLine` step the camera tile by tile as the beam moves, which is the last step from this picture chip to an exact one.
+Each of these is a self-contained piece of work, and the structure of the book shows where it would go.
+
+## The names other people use
+
+This book chose its own words, because the usual ones are abbreviations that explain nothing until you already know what they stand for. But the usual ones are what you will meet everywhere else, above all on the NESdev wiki, where nearly every fact in these chapters was first written down. This table is for the reader who goes on.
+
+| In this book | Elsewhere |
+|---|---|
+| the processor | the CPU. A Ricoh 2A03, which is a 6502 with the sound chip in the same package; 2A07 in Europe |
+| the picture chip | the PPU, *picture processing unit*: 2C02, or 2C07 in Europe |
+| the sound chip | the APU, *audio processing unit* |
+| the American and the European console | NTSC and PAL, after their television systems |
+| a board, and its number | a *mapper*, and its mapper number. Our fifteen are NROM (0), MMC1 (1), UxROM (2), CNROM (3), MMC3 (4), MMC5 (5), AxROM (7), MMC2 (9), Color Dreams (11), VRC6 (24 and 26), BNROM (34), GxROM (66), Sunsoft FME-7 (69) and Camerica (71) |
+| the cartridge file and its header | an iNES file, after the emulator that first used the format |
+| the program, the pictures | PRG ROM and CHR ROM. Pictures that are memory are CHR RAM |
+| save memory | PRG RAM, or SRAM, or work RAM |
+| windows, and sliding them | banks, and bank switching |
+| the wiring of the tables | mirroring |
+| a sheet of tiles | a pattern table |
+| a table of tiles | a nametable |
+| the colour area at the end of a table | the attribute table |
+| the eight mailboxes | the PPU registers: PPUCTRL, PPUMASK, PPUSTATUS, OAMADDR, OAMDATA, PPUSCROLL, PPUADDR and PPUDATA, in order from `$2000` |
+| `camera`, `nextCamera`, `fineX`, `halfWritten` | *v*, *t*, *x* and *w*, sometimes called the loopy registers after the person who worked them out |
+| the byte `$2007` is one step behind with | the read buffer |
+| the sprite list | OAM, *object attribute memory* |
+| the short list of eight | secondary OAM |
+| the gulp through `$4014` | OAM DMA, or sprite DMA |
+| the beam's line and dot | scanline and cycle, or dot |
+| the frame-finished flag | the vblank flag |
+| tint and grey | colour emphasis and greyscale |
+| the address wire | A12 |
+| a voice | a channel |
+| the fifth voice, and its sampler | the DMC, *delta modulation channel*. Its samples are called DPCM |
+| the metronome | the frame counter, or frame sequencer |
+| a note's length | the length counter |
+| stolen cycles | DMA, or cycle stealing |
+| the instructions nobody wrote down | unofficial, undocumented or illegal opcodes |
+| wasted reads | dummy reads |
+| wires that remember | open bus |
+| `orange` and `purple` | I and Q |
+| the light gun | the Zapper |
+| a moment | a save state |
+| the wedge that takes cheat codes | the Game Genie |
 
 ## Colophon
 
