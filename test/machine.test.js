@@ -93,6 +93,53 @@ test("the mask byte can drain the colour or tint the picture", () => {
   assert.deepStrictEqual(tinted, [Math.floor(plain[0] * 0.75), Math.floor(plain[1] * 0.75), plain[2]]);
 });
 
+test("a frame is the right length on both consoles", () => {
+  const nes = freshMachine();
+  for (const [region, cycles, samples] of [["america", 29780.67, 733.8], ["europe", 33247.5, 881.9]]) {
+    nes.insertCartridge(nes.demoCartridge());
+    nes.chooseRegion(region);
+    nes.runFrame();
+    const before = nes.cpu.clock;
+    nes.samples.length = 0;
+    for (let frame = 0; frame < 100; frame++) nes.runFrame();
+    assert.ok(Math.abs((nes.cpu.clock - before) / 100 - cycles) < 0.1, region + ": " + (nes.cpu.clock - before) / 100 + " cycles a frame");
+    assert.ok(Math.abs(nes.samples.length / 100 - samples) < 0.5, region + ": " + nes.samples.length / 100 + " samples a frame");
+  }
+});
+
+test("a cartridge can say it wants the European console", () => {
+  const nes = freshMachine();
+  const count = () => { nes.runFrame(); const before = nes.cpu.clock; nes.runFrame(); return nes.cpu.clock - before; };
+  const file = nes.demoCartridge();
+  file[9] = 1;                                                      // the old header's one bit
+  nes.insertCartridge(file);
+  assert.ok(count() > 33000);
+  file[9] = 0; file[7] = 0x08; file[12] = 1;                        // the new header's byte
+  nes.insertCartridge(file);
+  assert.ok(count() > 33000);
+  nes.insertCartridge(nes.demoCartridge());
+  assert.ok(count() < 30000);
+});
+
+test("a battery keeps its memory from one insertion to the next", () => {
+  const nes = freshMachine();
+  const file = numberedCartridge(0, 2, 8);
+  nes.insertCartridge(file);
+  assert.strictEqual(nes.batteryMemory(), null, "no battery, nothing to keep");
+
+  file[6] |= 0x02;
+  nes.insertCartridge(file);
+  nes.write(0x6000, 0x5A);
+  nes.write(0x7FFF, 0xA5);
+  const kept = Uint8Array.from(nes.batteryMemory());
+  assert.strictEqual(kept.length, 8192);
+
+  nes.insertCartridge(file);
+  assert.strictEqual(nes.read(0x6000), 0, "a fresh cartridge is blank");
+  nes.insertCartridge(file, kept);
+  assert.deepStrictEqual([nes.read(0x6000), nes.read(0x7FFF)], [0x5A, 0xA5]);
+});
+
 // A cartridge made for the test: every 8K of program is filled with its own bank
 // number, and every 1K of pictures likewise, so a read says which bank is showing.
 function numberedCartridge(boardNumber, programBanks, pictureBanks) {

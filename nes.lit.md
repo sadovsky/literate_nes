@@ -16,9 +16,9 @@ The emulator is written in JavaScript so the book can run itself in your browser
 
 Three promises about scope, so you know what you are holding:
 
-- It runs real games. The parts of the machine that games depend on are all here: the processor, the picture chip, sprites, scrolling, the controller, four of the five sound channels, and the five most common kinds of cartridge.
+- It runs real games. The parts of the machine that games depend on are all here: the processor, the picture chip, sprites, scrolling, the controller, all five sound voices, and eleven kinds of cartridge, for both the American and the European console.
 - It prefers clarity to precision. The real picture chip does a little work every 186 billionths of a second. This one works out a whole line at a time, and goes back over a line only when a game changes something half-way along it. Most games cannot tell. The last chapter lists the ones that can.
-- It is small. The whole machine is about a thousand lines.
+- It is small. The whole machine is about twelve hundred lines.
 
 ## The machine in one picture
 
@@ -84,13 +84,14 @@ function readCartridge(file) {
       : new Uint8Array(8192),                          // no picture chip on the board: it has blank memory instead
     picturesCanChange: pictureSize === 0,
     saveMemory: new Uint8Array(8192),
+    battery: (file[6] & 0x02) !== 0,
     boardNumber: (file[6] >> 4) | (tidy ? file[7] & 0xF0 : 0),
     mirroring: file[6] & 0x08 ? "four" : file[6] & 0x01 ? "vertical" : "horizontal",
   };
 }
 ```
 
-Two details. If byte 5 is zero the board has no picture ROM at all. It has 8K of blank memory, and the game copies its pictures there as it runs, so we hand out an empty array and note that it may be written to. And `mirroring` is a fact about how the cartridge is wired to the picture chip; it waits until the chapter on scrolling to be explained.
+Three details. One of the four switches in byte 6 says the cartridge has a battery, and "Batteries" is about what that means. If byte 5 is zero the board has no picture ROM at all. It has 8K of blank memory, and the game copies its pictures there as it runs, so we hand out an empty array and note that it may be written to. And `mirroring` is a fact about how the cartridge is wired to the picture chip; it waits until the chapter on scrolling to be explained.
 
 The `tidy` test deals with a piece of history. An early ROM-copying tool wrote its author's name over bytes 7 to 15 of every file it touched. If those last bytes are not zero, byte 7 is not to be trusted.
 
@@ -1283,7 +1284,7 @@ Every voice also carries a `length`: a countdown that silences the note when it 
 
 ```js
 const SAMPLE_RATE = 44100;
-const PROCESSOR_HZ = 1789773;
+let processorHz = 1789773;
 const samples = [];
 
 function makeVoice() {
@@ -1464,7 +1465,7 @@ function tickMetronome() {
 }
 ```
 
-At the end of every four-beat bar the metronome can also interrupt the processor, about sixty times a second. That is the line in `runSound`, below, that watches for cycle 29,828. It was meant as a spare timer for games that keep the picture chip's NMI turned off. Hardly any game wants it, and it is on when the console powers up, so the first thing most games do with the sound chip is write `$40` to `$4017` to make it quiet.
+At the end of every four-beat bar the metronome can also interrupt the processor, about sixty times a second. That is the line in `runSound`, below, that watches for the cycle before the fourth beat. It was meant as a spare timer for games that keep the picture chip's NMI turned off. Hardly any game wants it, and it is on when the console powers up, so the first thing most games do with the sound chip is write `$40` to `$4017` to make it quiet.
 
 When a voice is not set to constant volume, its `volume` number is reused as the *speed* of the fade. A jump sound in a platform game is a pulse note with a fast fade and an upward sweep, set up with four writes and then left alone.
 
@@ -1494,14 +1495,14 @@ function runSound(cycles) {
       noise.shifter = (noise.shifter >> 1) | (feedback << 14);
     }
     if (++beatTimer === beatTimes[beat]) tickMetronome();
-    if (beatTimer === 29828 && !fiveBeats && !metronomeIsQuiet) metronomeInterrupt = true;
+    if (beatTimer === beatTimes[3] - 1 && !fiveBeats && !metronomeIsQuiet) metronomeInterrupt = true;
     if (--sampler.timer < 0) clockSampler();
 
     sampleSum += mix();
     sampleCount++;
     sampleClock += SAMPLE_RATE;
-    if (sampleClock >= PROCESSOR_HZ) {
-      sampleClock -= PROCESSOR_HZ;
+    if (sampleClock >= processorHz) {
+      sampleClock -= processorHz;
       samples.push(sampleSum / sampleCount);
       sampleSum = sampleCount = 0;
     }
@@ -2033,11 +2034,11 @@ The grey switch forces the low four bits of the colour number to zero. That land
 
 The tint switches each pick a third of the wave's cycle and pull the signal down for that third. A television reads that as *less* of the two primaries that live there. So "tint red" does not add red. It takes away green and blue, and the picture gets darker as well as redder. Switch on all three and nothing is tinted: the whole picture just dims, which games use for a fade or for a pause screen.
 
-We do not model the wave. We keep eight copies of the colour table, one for each combination of the three tints, with the right primaries dimmed by a quarter.
+We do not model the wave. We keep eight colour tables, one for each combination of the three tints: the plain one from before, and seven copies with the right primaries dimmed by a quarter.
 
 ```js replaces #colour
-const tints = [];
-for (let tint = 0; tint < 8; tint++) {
+const tints = [colours];
+for (let tint = 1; tint < 8; tint++) {
   const red = tint & 6 ? 0.75 : 1, green = tint & 5 ? 0.75 : 1, blue = tint & 3 ? 0.75 : 1;
   tints.push(Uint32Array.from(television, rgb =>
     0xFF000000 | (((rgb & 0xFF) * blue) << 16) | ((((rgb >> 8) & 0xFF) * green) << 8) | ((rgb >> 16) * red)));
@@ -2055,13 +2056,94 @@ Because `colourOf` is asked afresh for every dot in `showDot`, a game can change
 
 European consoles wire the red and green switches the other way round. "Fifty hertz" deals with that.
 
-## Turning it on
+## Fifty hertz
 
-Inserting a cartridge builds its board, clears the console's memory, and wakes the processor. From then on, calling `runFrame` sixty times a second is the whole job.
+Everything so far describes the console sold in Japan and the Americas. The one sold in Europe and Australia from 1986 looks the same and is a different machine inside, because the televisions were different.
+
+A television of that time drew one picture for every swing of the electricity in the wall. In the Americas and Japan that is sixty a second. In Europe it is fifty. A European set also draws more lines in each picture, since it has more time to draw them. So Nintendo made a second picture chip that counts 312 lines where the first counts 262, and a second processor to go with it.
+
+| | Americas, Japan | Europe |
+|---|---|---|
+| Frames a second | 60.1 | 50.0 |
+| Lines in a frame | 262 | 312 |
+| Lines of vertical blank | 20 | 70 |
+| Processor cycles a second | 1,789,773 | 1,662,607 |
+| Dots for each processor cycle | 3 | 3.2 |
+
+The last row is the awkward one. Both chips in a console are driven from one crystal, each dividing its ticking down by a whole number. In the American console the processor divides by 12 and the picture chip by 4, so there are exactly three dots to a cycle. In the European one the numbers are 16 and 5. Three dots, three dots, three dots, three dots, four dots, and round again.
+
+That is why `runPictureChip` in "Counting dots" multiplies and rounds down, when it could have simply run three dots for each cycle. With 3.2 in `dotsPerCycle` the same line of code gives the same uneven rhythm as the hardware.
+
+The sound chip is the same design run from a slower clock, which would make every note about a semitone flat and every drum longer. Nintendo corrected the tables that could be corrected: the metronome's beat times, the noise voice's periods and the fifth voice's speeds are all different. The pulse and triangle voices have no table to fix. A game has to store different period numbers for Europe, and plenty did not, so plenty of European games play a little flat.
 
 ```js
-function insertCartridge(file) {
-  board = makeBoard(readCartridge(file));
+const america = {
+  linesPerFrame, dotsPerCycle, processorHz,
+  beatTimes: [...beatTimes], noisePeriods: [...noisePeriods], samplerPeriods: [...samplerPeriods],
+};
+const europe = {
+  linesPerFrame: 312, dotsPerCycle: 3.2, processorHz: 1662607,
+  beatTimes: [8313, 16627, 24939, 33253, 41565],
+  noisePeriods: [4, 8, 14, 30, 60, 88, 118, 148, 188, 236, 354, 472, 708, 944, 1890, 3778],
+  samplerPeriods: [398, 354, 316, 298, 276, 236, 210, 198, 176, 148, 132, 118, 98, 78, 66, 50],
+};
+let region = "america";
+```
+
+The American numbers are not written out again. They are whatever the book has said up to this point, collected.
+
+```js
+function chooseRegion(name) {
+  if (name === region) return;
+  region = name;
+  const standard = name === "europe" ? europe : america;
+  ({ linesPerFrame, dotsPerCycle, processorHz } = standard);
+  beatTimes.splice(0, 5, ...standard.beatTimes);
+  noisePeriods.splice(0, 16, ...standard.noisePeriods);
+  samplerPeriods.splice(0, 16, ...standard.samplerPeriods);
+
+  [tints[1], tints[2]] = [tints[2], tints[1]];
+  [tints[5], tints[6]] = [tints[6], tints[5]];
+
+  beam.y = beam.dot = 0;
+  beam.dotsDone = Math.floor(cpu.clock * dotsPerCycle);
+}
+```
+
+The two swaps in the middle are the promise made at the end of "Tint and grey". The European picture chip has its red and green tint switches crossed, so we cross the tables.
+
+The last two lines are housekeeping. The beam might be on line 300 of a frame that now has 262, and the count of dots owed was worked out at the old rate.
+
+### Which console does a cartridge want?
+
+This is harder than it should be. The sixteen-byte header from "The cartridge" was designed by people who were not thinking about Europe. A newer form of the header has a byte for it, and the old form has a single bit that almost nobody set.
+
+```js
+function regionOf(file) {
+  const newHeader = (file[7] & 0x0C) === 0x08;
+  const european = newHeader ? (file[12] & 3) === 1 : (file[9] & 1) === 1;
+  return european ? "europe" : "america";
+}
+```
+
+`insertCartridge` asks this of every file. Since the answer is so often missing, the page also looks for `(Europe)` or `(E)` in the file's name, which is how collectors label them, and has a button to switch by hand. Both are in the next chapter.
+
+### What a game sees
+
+A game written for sixty frames a second and run at fifty is slow: everything that moves a fixed distance per frame moves at five sixths of its speed, and the music drags. Many European releases were exactly that. The careful ones were adjusted, and those run too fast and too sharp on an American console.
+
+The difference that breaks games outright is the vertical blank. Seventy lines against twenty is three and a half times as long with the beam off, which is three and a half times as much work a game can do on the picture each frame. A game written in Europe that uses all of that time will run out of it on an American console and scribble on the screen. Some of the games with a reputation for being glitchy in emulators are only being run on the wrong console.
+
+## Turning it on
+
+Inserting a cartridge builds its board, decides which of the two consoles it wants, clears the console's memory, and wakes the processor. If the cartridge has a battery and a saved game is handed in with it, the save goes back into its memory first; the chapter after this one says where saves are kept. From then on, calling `runFrame` sixty times a second is the whole job.
+
+```js
+function insertCartridge(file, savedGame) {
+  cartridge = readCartridge(file);
+  if (savedGame) cartridge.saveMemory.set(savedGame);
+  board = makeBoard(cartridge);
+  chooseRegion(regionOf(file));
   memory.fill(0);
   ppu.tables.fill(0);
   ppu.palette.fill(0);
@@ -2088,7 +2170,7 @@ Everything up to this point is the machine, and none of it knows what a browser 
 
 ### Picture and pace
 
-A browser calls `tick` each time the display is ready for a new image. Displays run at different speeds, so we do not assume one call means one frame. We keep count of how much real time has passed and run as many NES frames as that time has earned.
+A browser calls `tick` each time the display is ready for a new image. Displays run at different speeds, so we do not assume one call means one frame. We keep count of how much real time has passed and run as many NES frames as that time has earned. How long a frame lasts follows from the numbers in "Fifty hertz": 341 dots a line, so many lines, so many dots a second. It comes to 16.64 milliseconds for an American console and 20.00 for a European one.
 
 ```js host
 const canvas = document.getElementById("screen");
@@ -2096,8 +2178,9 @@ const context = canvas.getContext("2d");
 const image = context.createImageData(256, 240);
 const pixels = new Uint32Array(image.data.buffer);
 
-const FRAME_MS = 1000 / 60.0988;
 let playing = false, lastTime = 0, timeOwed = 0;
+
+function frameMs() { return 1000 * 341 * linesPerFrame / (processorHz * dotsPerCycle); }
 
 function tick(now) {
   requestAnimationFrame(tick);
@@ -2106,10 +2189,10 @@ function tick(now) {
   if (!playing) return;
 
   timeOwed += elapsed;
-  while (timeOwed >= FRAME_MS) {
+  while (timeOwed >= frameMs()) {
     runFrame();
     playSamples();
-    timeOwed -= FRAME_MS;
+    timeOwed -= frameMs();
   }
   pixels.set(screen);
   context.putImageData(image, 0, 0);
@@ -2181,19 +2264,32 @@ canvas.addEventListener("blur", () => { controllers[0].held = 0; });
 
 Choose a `.nes` file, or drag one onto the screen. The file is read inside your browser and goes nowhere else.
 
+A file whose name says it is European switches the console to fifty hertz, and the button marked 60 Hz or 50 Hz switches it by hand, for the many files that do not say. Switching in the middle of a game is allowed. A real console cannot do it, and the game will not expect it.
+
 ```js host
 const note = document.getElementById("note");
 
 async function loadFile(file) {
   try {
-    insertCartridge(new Uint8Array(await file.arrayBuffer()));
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    insertCartridge(bytes, recallSave(bytes));
+    if (/\((E|Europe|PAL|Australia)\b/i.test(file.name)) chooseRegion("europe");
     note.textContent = "Playing " + file.name;
+    showRegion();
     playing = true;
     canvas.focus();
   } catch (problem) {
     note.textContent = problem.message;
   }
 }
+
+const hertz = document.getElementById("hertz");
+function showRegion() { hertz.textContent = region === "europe" ? "50 Hz" : "60 Hz"; }
+hertz.addEventListener("click", () => {
+  chooseRegion(region === "europe" ? "america" : "europe");
+  showRegion();
+  canvas.focus();
+});
 
 document.getElementById("rom").addEventListener("change", event => {
   if (event.target.files[0]) loadFile(event.target.files[0]);
@@ -2212,6 +2308,57 @@ document.getElementById("pause").addEventListener("click", event => {
 ```
 
 One thing is still missing: a cartridge in the slot when the book opens. The appendix makes one.
+
+## Batteries
+
+The Legend of Zelda was the first game on this console that could be put down and picked up again a week later. It did it with the plainest possible trick. The cartridge has 8K of ordinary memory at `$6000`, which "The cartridge" has been calling `saveMemory`, and soldered next to it is a coin battery. When the console is switched off the battery keeps that one chip powered. The game is not saved anywhere. Its memory is simply never turned off.
+
+Bit 1 of byte 6 in the header says whether the battery is there, and `readCartridge` in §#header has been noting it down as `battery`. Without one, the memory at `$6000` is still present on many boards. It is just scratch space, and forgets like any other.
+
+For us the battery is a promise to make across visits: hand the same 8K back the next time the same cartridge goes in. The machine's part is small. It gives the memory out, and it accepts it back when a cartridge is inserted, which is the second argument `insertCartridge` has taken since the last chapter.
+
+```js
+let cartridge = null;
+
+function batteryMemory() {
+  return cartridge && cartridge.battery ? cartridge.saveMemory : null;
+}
+```
+
+The rest is the page's job. A browser offers a small store of text that survives the page being closed, and that is our battery.
+
+Two questions need answers. *Which* cartridge is this? Files have names, but names change, so we take a fingerprint of the contents instead: a number worked out from every byte, which will be the same next time and different for a different game. And how do 8,192 bytes go into a store that holds only text? Encoded in base 64, which spends four letters on every three bytes.
+
+```js host
+let saveKey = "", lastSaved = "";
+
+function fingerprint(bytes) {
+  let print = 0x811C9DC5;
+  for (const byte of bytes) print = Math.imul(print ^ byte, 0x01000193) >>> 0;
+  return print.toString(16);
+}
+
+function recallSave(file) {
+  saveKey = "literate-nes:" + fingerprint(file);
+  try { lastSaved = localStorage.getItem(saveKey) || ""; } catch (refused) { lastSaved = ""; }
+  return lastSaved ? Uint8Array.from(atob(lastSaved), letter => letter.charCodeAt(0)) : null;
+}
+
+function keepSave() {
+  const memory = batteryMemory();
+  if (!memory) return;
+  const text = btoa(String.fromCharCode(...memory));
+  if (text === lastSaved) return;
+  try { localStorage.setItem(saveKey, text); lastSaved = text; } catch (refused) {}
+}
+
+setInterval(keepSave, 3000);
+addEventListener("pagehide", keepSave);
+```
+
+A real cartridge saves at the instant the game writes, because the write *is* the save. We look every three seconds and once more as the page closes, and write only if something changed. Some browsers refuse the store altogether, in a private window for instance. Then the battery is flat, and the game plays on without it.
+
+`loadFile` in the last chapter calls `recallSave` before it inserts a cartridge. The save never leaves your browser, and nothing but this page can read it.
 
 ## Appendix: a cartridge of our own
 
@@ -2503,14 +2650,14 @@ playing = true;
 A reader who wants to keep going should know exactly where the edges are.
 
 - **The jam.** The twelve opcodes that freeze a real processor are treated as pauses, and the seven unstable ones always give their most common answer.
-- **Changes in the middle of a line.** The picture is decided one whole line at a time. Games that rewrite the scroll or the palette part-way across a line, and games with very tight timing such as Battletoads, will show glitches.
-- **The fifth voice.** The sample channel is missing, so drum samples and speech are silent. The sound chip's own interrupt is missing too, and a few games use it for timing.
-- **Other boards.** Five kinds of cartridge are built. There were over two hundred.
-- **Colour tricks.** The mask register can tint the screen or turn it grey. Those bits are ignored.
-- **Saved games.** Battery memory works while the page is open and is forgotten when it closes.
-- **European consoles.** Only the 60 Hz machine is modelled.
+- **The last few dots.** The picture chip is brought up to the exact dot whenever the processor looks at it, but a line is still composed in one go. "Counting dots" lists what that leaves: a new address written in the middle of a visible line, the sprite list being read a line late, and two things landing on the same dot. A game with timing as tight as Battletoads may still show a flicker where a console shows none.
+- **Interrupts between cycles.** The processor notices an interrupt only between instructions. A real one decides a cycle before the instruction ends, which makes `CLI`, `SEI` and `PLP` take effect one instruction late and can let an NMI steal a `BRK`. Almost no game can tell, and a few test cartridges can.
+- **The mixer.** The five voices are added in a straight line. The real output bends, so that a loud fifth voice makes the triangle and the noise quieter.
+- **Other boards.** Eleven kinds of cartridge are built. There were over two hundred, and some of the rest carry extra sound chips of their own.
+- **Other things to plug in.** Two ordinary controllers are all there is: no light gun, no four-player adapter, no disk drive.
+- **The television.** Colours come from a table. A real set smears neighbouring dots into each other, and some games draw patterns that depend on it.
 
-Each of these is a self-contained piece of work, and the structure of the book shows where it would go. The second means replacing `drawLine` with something that advances dot by dot, which is the single biggest step from this emulator toward an exact one.
+Each of these is a self-contained piece of work, and the structure of the book shows where it would go. The biggest is the second: making `composeLine` step the camera tile by tile as the beam moves, which is the last step from this emulator to an exact one.
 
 ## Colophon
 
@@ -2522,7 +2669,11 @@ The machine is tested against cartridges written by the NES development communit
 
 - The processor matches `nestest`, a log of a real console's registers, flags and cycle count before every instruction, for all 8,991 lines: the official instructions and then the unofficial ones.
 - It passes the instruction and instruction-timing cartridges by Shay Green (blargg), which means every opcode that does not jam the chip gives the right answer and costs the right number of cycles.
-- The picture chip passes the eight sprite-zero tests that ask *whether* the hit happens, and fails the three that ask on *which dot* it happens. That is the line-at-a-time trade from "Sixty times a second", showing up exactly where it should.
-- The sprite overflow, vertical blank and note-length basics pass. Tests of finer timing, and tests that tick the line-counting board by hand, do not.
+- The picture chip passes all eleven sprite-zero cartridges: the eight that ask *whether* the hit happens and the three that ask on *which dot*. The vertical blank ends on the right dot. The palette, the sprite list and picture memory behave through the mailboxes.
+- It fails the cartridges that read the status byte on the very dot the vertical blank begins, that time the NMI to the cycle, or that ask exactly when the too-many-sprites flag goes up. Those are the edges listed in the last chapter.
+- The sound chip passes for note lengths, for the metronome's timing and its interrupt, and for the fifth voice and its sixteen speeds. It fails one cartridge, which checks that the metronome holds its interrupt up for three cycles in a row.
+- Board 4 passes the cartridges that tick its counter through the address wire, by the picture chip and by hand. It fails the one that times the interrupt to the dot.
+- Boards 7, 9, 11, 34, 66 and 71 are tested with cartridges the tests build for themselves, in which every bank is filled with its own number.
+- Both consoles run frames of the right length: 29,780⅔ processor cycles at sixty hertz and 33,247½ at fifty.
 
-It was also run against a dozen freely released homebrew programs on all five boards, including a vertical shooter with a split status bar on board 4.
+Before the chapters from "The fifth voice" onward were written, the machine was also run against a dozen freely released homebrew programs on boards 0 to 4, including a vertical shooter with a split status bar on board 4.

@@ -24,12 +24,20 @@ on the screen and never leave the browser.
 
 ## What the machine does
 
-About a thousand lines of JavaScript: the 6502 with all of its instructions, official and
-unofficial; the picture chip, drawn a line at a time; sprites, scrolling and sprite zero; two
-controllers; four of the five sound voices; and boards 0, 1, 2, 3 and 4 (NROM, MMC1, UxROM,
-CNROM, MMC3).
+About twelve hundred lines of JavaScript:
 
-It prefers clarity to precision. The chapter "What this book leaves out" is the honest list.
+- the 6502 with all of its instructions, official and unofficial
+- the picture chip, composed a line at a time and brought up to the exact dot whenever the
+  processor looks at it, so sprite zero and mid-line changes land where they should
+- all five sound voices, including sample playback, and both of the sound chip's interrupts
+- two controllers
+- eleven boards: 0, 1, 2, 3, 4, 7, 9, 11, 34, 66 and 71 (NROM, MMC1, UxROM, CNROM, MMC3, AxROM,
+  MMC2, Color Dreams, BNROM, GxROM, Camerica), with board 4's counter ticked by the address wire
+- the tint and grey bits of the mask register
+- battery saves, kept in the browser between visits
+- the American and the European console: 60 Hz and 50 Hz
+
+It still prefers clarity to precision. The chapter "What this book leaves out" is the honest list.
 
 ## Writing the book
 
@@ -42,10 +50,13 @@ links.
 | ` ```js ` | the machine: both `nes.js` and the page |
 | ` ```js host ` | the page only: canvas, audio, keyboard |
 | ` ```js #name ` | as above, and prose can cite it as `§#name` |
+| ` ```js replaces #name ` | takes the place of the earlier block `#name` in the program; the book shows both |
 | any other language | shown, not run |
 
 Code blocks are numbered §1, §2, … in the margin. Blocks are joined in reading order with nothing
-rearranged, so the order of the book has to be an order the program can run in. A later chapter
+rearranged, so the order of the book has to be an order the program can run in. The one exception
+is `replaces`: four blocks are simple first versions that a later chapter supersedes. They stay in
+the book with a dashed edge and are left out of the program. A later chapter
 can still extend an earlier one, because tables like `instructions` and `boards` are filled in
 at load time: that is how "Bigger cartridges" adds boards and how "The instructions nobody wrote
 down" adds a hundred opcodes without touching `step`.
@@ -59,30 +70,34 @@ down" adds a hundred opcodes without touching `step`.
 Without any downloads, it checks that the book weaves, and that the appendix cartridge draws,
 moves, beeps and steers.
 
+With no downloads it also checks the six smaller boards against cartridges it builds itself,
+the tint and grey bits, battery memory, and the frame length of both consoles.
+
 With the community's test cartridges (`npm run roms`), it checks every claim in the Colophon:
 
 - `nestest`: registers, flags and cycle count against a real console's log, all 8,991 lines
 - blargg's instruction tests and instruction timing, official and unofficial
-- the sprite-zero, sprite-overflow, palette, picture-memory, vertical-blank and note-length basics
+- all eleven sprite-zero cartridges, including the three that time the hit to the dot
+- the palette, picture memory, sprite list and vertical-blank cartridges
+- the sound chip: note lengths, the metronome's timing and interrupt, the fifth voice
+- board 4's counter, ticked through the address wire
 
 Cartridges the book is known to fail are tested too, as **known gaps**: the test passes while the
 cartridge fails and names the reason. When a new chapter closes a gap, that test goes red, and
 that is the cue to move it to `passes` and update the Colophon.
 
-## Where it could go next
+## What is left
 
-Each of these is a chapter waiting to be written, and each has a test cartridge that would go
-from known gap to pass.
+The last chapter of the book is the full list. The pieces with a test cartridge waiting:
 
-| Chapter | What it adds | Test that would flip |
-|---|---|---|
-| The fifth voice | Sample playback and the sound chip's interrupt | `apu_test` 3 and 7 |
-| A picture chip that counts dots | Mid-line changes, exact sprite-zero and vertical-blank timing | sprite hit 09 to 11, `ppu_vbl_nmi` 02 |
-| The address wire | Board 4's counter ticked the way the real one is | `mmc3_test_2` |
-| More boards | 7, 9, 11, 66 and friends | (homebrew and games) |
-| Tint and grey | The three colour bits of the mask register | |
-| Batteries | Saved games that outlive the page | |
-| Fifty hertz | The European console | |
+| What | Test that would flip |
+|---|---|
+| Stepping the camera tile by tile inside a line; reading the sprite list a line early | `sprite_overflow_tests` 2 and 3 |
+| Same-dot races around the vertical blank | `ppu_vbl_nmi` 02 |
+| Interrupts decided a cycle before an instruction ends | `ppu_vbl_nmi` 05, `mmc3_test_2` 4 |
+| The metronome holding its interrupt for three cycles | `apu_test` 6 |
+
+Without a test waiting: the non-linear mixer, more boards, the light gun.
 
 ## Credits
 
