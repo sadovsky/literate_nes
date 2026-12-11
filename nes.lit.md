@@ -10,15 +10,18 @@ The page you are looking at was produced from one text file. A short script walk
 
 Each block has a number in the margin, like §12, so one part of the book can point at another.
 
-Four blocks have a dashed edge. They are first versions: the simple way to do something, written out because the simple way is the one to understand first. A later chapter replaces each of them with a better one, and the margin says which. The first version stays in the book and is left out of the emulator. Those four are the only exceptions to "glued end to end".
+Ten blocks have a dashed edge. They are first versions: the simple way to do something, written out because the simple way is the one to understand first. A later chapter replaces each of them with a better one, and the margin says which. The first version stays in the book and is left out of the emulator. Those ten are the only exceptions to "glued end to end".
+
+That is also the shape of the book. The chapters up to "Bigger cartridges" build a whole console the plain way, and it plays games. The chapters after that go back over it and make it exact: first *when* things happen, to the dot and the cycle, and then more cartridges, the colours, and a second kind of console. The last few are about what a program can do that a console could not, and about how any of this is known to be right.
 
 The emulator is written in JavaScript so the book can run itself in your browser. You do not need to know JavaScript well. You need to know what a function, an array and an `if` are. Numbers that start with `0x` are hexadecimal; the prose writes the same numbers the way NES programmers do, with a dollar sign, so `0x2002` in code is `$2002` in a sentence.
 
 Three promises about scope, so you know what you are holding:
 
-- It runs real games. The parts of the machine that games depend on are all here: the processor, the picture chip, sprites, scrolling, the controller, all five sound voices, and eleven kinds of cartridge, for both the American and the European console.
-- It prefers clarity to precision. The real picture chip does a little work every 186 billionths of a second. This one works out a whole line at a time, and goes back over a line only when a game changes something half-way along it. Most games cannot tell. The last chapter lists the ones that can.
-- It is small. The whole machine is about twelve hundred lines.
+- It runs real games. The parts of the machine that games depend on are all here: the processor, the picture chip, sprites, scrolling, two controllers and a light gun, all five sound voices, and fifteen kinds of cartridge, for both the American and the European console.
+- It is checked. The chapter "How we know it works" holds the tests, and they are part of the text like everything else. Where the book says something happens on an exact dot or cycle, a test cartridge written by the people who measured real consoles agrees.
+- It still prefers clarity to precision where it has to choose. The real picture chip does a little work every 186 billionths of a second. This one works out a whole line at a time, and goes back over a line only when a game changes something half-way along it. "What this book leaves out" is the list of what that and a few other shortcuts cost.
+- It is small. The whole machine is about sixteen hundred lines.
 
 ## The machine in one picture
 
@@ -65,7 +68,7 @@ A game arrives as a file with the extension `.nes`. The file is a photograph of 
 | 7 | High half of the board number |
 | 8–15 | Usually zero |
 
-The *board number* says which kind of circuit board the game shipped on. Board 0 is plain memory chips and nothing else. Super Mario Bros. is a board 0 game. Other numbers mean other circuitry, and the chapter "Bigger cartridges" builds four of them.
+The *board number* says which kind of circuit board the game shipped on. Board 0 is plain memory chips and nothing else. Super Mario Bros. is a board 0 game. Other numbers mean other circuitry, and the chapter "Bigger cartridges" builds four of them. Later chapters add ten more.
 
 ```js #header
 function readCartridge(file) {
@@ -91,7 +94,7 @@ function readCartridge(file) {
 }
 ```
 
-Three details. One of the four switches in byte 6 says the cartridge has a battery, and "Batteries" is about what that means. If byte 5 is zero the board has no picture ROM at all. It has 8K of blank memory, and the game copies its pictures there as it runs, so we hand out an empty array and note that it may be written to. And `mirroring` is a fact about how the cartridge is wired to the picture chip; it waits until the chapter on scrolling to be explained.
+Three details. One of the four switches in byte 6 says the cartridge has a battery, and "Batteries" is about what that means. If byte 5 is zero the board has no picture ROM at all. It has 8K of blank memory, and the game copies its pictures there as it runs, so we hand out an empty array and note that it may be written to. And `mirroring` is a fact about how the cartridge is wired to the picture chip; it waits until "How pictures are stored" to be explained.
 
 The `tidy` test deals with a piece of history. An early ROM-copying tool wrote its author's name over bytes 7 to 15 of every file it touched. If those last bytes are not zero, byte 7 is not to be trusted.
 
@@ -150,7 +153,11 @@ function wrap(bank, count) { return ((bank % count) + count) % count; }
 
 `wrap` makes bank numbers go around like a clock. That has two uses. Asking for bank −1 gives the last bank, which several boards need. And a small game is handled for free: a 16K program has only two 8K banks, so windows 0, 1, 2, 3 show banks 0, 1, 0, 1. The program appears twice, once at `$8000` and again at `$C000`, exactly as it does on the real board, where the top address wire is simply not connected.
 
-Writing to a ROM does nothing to the ROM. But the board can see the attempt, and clever boards treat it as a command. That is what `command` is for. Board 0 ignores it, so board 0 needs no wiring at all:
+Writing to a ROM does nothing to the ROM. But the board can see the attempt, and clever boards treat it as a command. That is what `command` is for.
+
+`command` and the seven entries under it are *hooks*: moments at which the console tells the board that something happened, or asks it a question. On a plain board each one does nothing, or answers "nothing". A board that cares replaces the hook with a function of its own. Each hook belongs to a later chapter, and none needs to be understood before its chapter arrives.
+
+Board 0 replaces none of them, so board 0 needs no wiring at all:
 
 ```js
 const boards = {
@@ -233,7 +240,7 @@ const cpu = {
 };
 ```
 
-The last three entries are ours, not the chip's. `nmiWaiting` is how the picture chip taps the processor on the shoulder. `stolenCycles` is time taken from the processor by other hardware, which it pays back before its next instruction. `clock` counts every cycle since power-on. All three come up later.
+The last four entries are ours, not the chip's. `nmiWaiting` is how the picture chip taps the processor on the shoulder. `willInterrupt` is a note the processor leaves for itself, and belongs to "The last cycle of an instruction". `stolenCycles` is time taken from the processor by other hardware, which it pays back before its next instruction. `clock` counts every cycle since power-on. All four come up later.
 
 ### Waking up
 
@@ -247,6 +254,8 @@ function wakeProcessor() {
   cpu.pc = readWord(0xFFFC);
 }
 ```
+
+The reset button does the same thing, and that explains the first line. Inside the chip, waking up is an interrupt with the writing switched off. It goes through the motions of pushing three bytes onto the pile and stores nothing, so the stack pointer ends up three lower than it was. From power-on it starts at zero and lands on `$FD`. Nothing else is touched: after a reset A, X and Y hold whatever the game left in them.
 
 ### The pile
 
@@ -529,7 +538,7 @@ teachBranch("BEQ", 0xF0, () => cpu.zero);
 
 `JSR` calls a subroutine: it saves where it was on the pile and jumps. `RTS` pulls that address back and continues. For reasons to do with how the chip's insides are timed, `JSR` saves the address of its own last byte, not of the next instruction, and `RTS` adds one to make up for it.
 
-`RTI` ends an interrupt routine by undoing what `interrupt` did in §#interrupt.
+`RTI` ends an interrupt routine by undoing what `interrupt` did in §#interrupt. Its last act, `lookUp`, is not defined yet. It is the subject of "The last cycle of an instruction", and until then it can be read as *check whether another interrupt is already waiting*.
 
 ### Flags by hand
 
@@ -611,6 +620,8 @@ function step() {
 ```
 
 Before each instruction the processor settles two things. If other hardware has taken time from it, it sits that time out and does nothing else. Then it checks whether anyone wants its attention. The NMI cannot be refused. The IRQ can, by setting the `interruptsOff` flag, which is why that flag exists. Two things can ask for an IRQ: the cartridge's board, and the sound chip, whose turn comes in "The fifth voice".
+
+That paragraph is true to within one cycle. The cycle turns out to matter, and "The last cycle of an instruction" comes back to this function for it.
 
 The clock is moved in two parts on purpose. An instruction spends its first cycles reading its own bytes and working out an address, and touches memory only at the very end. So the clock is brought up to the last cycle *before* the read or the write happens. Whatever is on the other end of that address, a picture chip or a cartridge, can then look at `cpu.clock` and know to the cycle when it was touched. For most of the book nobody looks. In "Counting dots" it becomes the thing everything else hangs on.
 
@@ -809,14 +820,16 @@ function pictureWrite(address, value) {
 
 ### The four tables that are really two
 
-A table is a grid of 32 × 30 tile numbers, one byte each, which is exactly one screen. After those 960 bytes come 64 more that choose colours; we get to them in the next chapter.
+A table is a grid of 32 × 30 tile numbers, one byte each, which is exactly one screen. After those 960 bytes come 64 more that choose colours; "How a scanline is drawn" gets to them.
 
 The address space has room for four tables, arranged two by two. That gives a canvas of four screens for the game to scroll around on. But the console contains memory for only two. The cartridge's wiring decides how two real tables are stretched over four positions, and this is the `mirroring` we read from the file header.
 
 - **Vertical** wiring: left and right are different, top and bottom are copies. Good for games that scroll sideways.
 - **Horizontal** wiring: top and bottom are different, left and right are copies. Good for games that scroll up and down.
 
-Clever boards can change the wiring while the game runs, or pin all four positions to one table, or bring their own memory and offer four real tables.
+Clever boards can change the wiring while the game runs, or pin all four positions to one table, or bring their own memory and offer four real tables. The last case in the function below is for the cleverest: a board may give a list of four numbers, and then each position shows the table with that number.
+
+One board goes further and answers some table reads itself. That is why `pictureRead` asks `board.tableRead` first and uses the console's tables only when the board says `null`. Every board but one says `null` every time.
 
 ```js
 function tableOffset(address) {
@@ -843,7 +856,7 @@ function paletteSlot(address) {
 }
 ```
 
-The 64 colours themselves were never specified as red, green and blue. The chip produces a television signal directly, and the colour you see depends on the television. This table is one widely used measurement of what came out.
+The 64 colours themselves were never specified as red, green and blue. The chip produces a television signal directly, and the colour you see depends on the television. This table is what an ordinary set makes of that signal. For now it is sixty-four numbers to be taken on trust. "Where the colours come from" works them out.
 
 ```js #television
 const television = [
@@ -956,6 +969,8 @@ function moveAlong() {
 
 The first line, `catchUp`, has nothing to do yet and can be read past. It matters in "Counting dots". The same goes for `watchWire`, here and in `moveAlong`: it tells the cartridge where the camera is pointing, for a reason kept until "The address wire".
 
+The two tests in box 0 that mention the blank are also ahead of their time. Switching the NMI on while the frame-finished flag is already up sends one at once, which is old news. The exceptions for a blank that is *just ending* or has *just begun* are races, and "The last cycle of an instruction" settles them, along with the `settleRace` that will turn up when the status byte is read.
+
 A scroll value is a pixel position from 0 to 255. Its top five bits are a tile column or row and go into the camera. Its bottom three bits are a position inside a tile.
 
 `moveAlong` steps by 1 to fill a table row by row, or by 32, the width of a table, to fill it column by column. Scrolling games draw the new strip of scenery at the edge of the screen as a column, so the choice matters.
@@ -991,7 +1006,7 @@ Reading data is one step late. The chip hands over the byte it fetched *last* ti
 
 ### The sprite list, in one gulp
 
-A sprite is a tile that can sit anywhere on screen, independent of the grid. The chip keeps a list of 64, four bytes each. Filling 256 bytes through mailbox `$2004` one at a time would use most of the time a game has. So the console offers a shortcut: write a page number to `$4014`, and hardware copies 256 bytes from that page of memory straight into the list. The processor is frozen while it happens, for 513 cycles: time it will sit out before its next instruction.
+A sprite is a tile that can sit anywhere on screen, independent of the grid. The chip keeps a list of 64, four bytes each. Filling 256 bytes through mailbox `$2004` one at a time would use most of the time a game has. So the console offers a shortcut: write a page number to `$4014`, and hardware copies 256 bytes from that page of memory straight into the list. The processor is frozen while it happens, for 513 cycles: time it will sit out before its next instruction. The copy can only start on an even cycle, so if it is asked for on an odd one it waits one more.
 
 ```js
 function copySprites(page) {
@@ -1284,7 +1299,9 @@ function hold(button, isDown, which = 0) {
 
 After the eighth read an official controller answers 1 forever, which is what the `| 0x80` feeds in. The `0x40` is electrical noise that happens to be reliable: nothing drives the upper wires during the read, so they still hold the top bits of the address, `$40`, from a moment earlier. At least one game checks for it.
 
-`hold` is the only door from the outside world into the machine. The last chapter connects your keyboard to it.
+While the latch is held open the cells keep being refilled, so a read sees button A as it is at that moment. That is the first line of `readController`.
+
+`hold` is the door from the outside world into the machine. "Turning it on" connects your keyboard to it. The second port can also hold a light gun, which is what `readGun` is for, and that waits for "The light gun and a second player".
 
 ## Sound from four voices
 
@@ -1356,7 +1373,7 @@ function mix() {
 }
 ```
 
-The numbers in the last line are how loud each kind of voice is at the console's output jack. The triangle is the loudest per step, which is why NES bass lines carry so well. The last term is the fifth voice, `sampler`, waiting for its chapter.
+The numbers in the last line are how loud each kind of voice is at the console's output jack. The triangle is the loudest per step, which is why NES bass lines carry so well. The last two terms are waiting for their chapters: the fifth voice, `sampler`, and whatever sound the cartridge makes for itself, which for nearly every cartridge is none.
 
 The `pulses[0]` test is a real wart. When sweeping downward, the first pulse voice subtracts one more than the second, because the two were built with slightly different adders. Composers who play both voices in unison and bend them get a faint beating from it.
 
@@ -1529,6 +1546,10 @@ function runSound(behind = 0) {
 
 The pulse timers tick on every other cycle and the others on every cycle. That is how the hardware is built, and it is why a triangle note sounds an octave below a pulse note with the same period.
 
+`runSound` is not told how many cycles to run. It keeps its own count, `soundDone`, and runs until that count meets the processor's clock. So it can be called at any time, as often as anyone likes, and it does only the work that is owed. That is why `writeSoundChip` and the read of `$4015` begin by calling it: a write must land on the cycle it was made, with everything before it already played. The `behind` lets a caller ask for the chip as it stood a cycle or two ago, and has one user, in "The last cycle of an instruction".
+
+The first line of the loop gives the cartridge its turn on every cycle. Most do nothing with it. "Sound on the cartridge" has three that do.
+
 ## The fifth voice
 
 The four voices so far are synthesisers: each makes its sound from a counter and a few settings. The fifth is a tape recorder. It plays back sound that was recorded from the real world and stored in the cartridge. The kick drum in Super Mario Bros. 3 is one. So is the voice that announces "Double Dribble!".
@@ -1629,15 +1650,13 @@ When the recording runs out the voice can start it again, which turns a short re
 function soundWantsInterrupt() { return metronomeInterrupt || sampler.interrupt; }
 ```
 
-This is the function `step` asks in §#step before every instruction.
-
-One piece of the real chip is left out here. On a console, the height of the fifth voice changes how loud the triangle and noise voices are, because all three share one output and it is not a straight line. Some games lean on this and hold the height high to turn the drums down. Our mixer in the last chapter adds the voices in a straight line, so that effect is missing.
+This is the function `step` asks in §#step before every instruction, and the one `lookUp` will ask later.
 
 ### The output is not a straight line
 
 `mix` in §#mix added the voices up, each with a fixed weight. The real chip does not add. The two pulse voices share one output pin, and the triangle, the noise and the fifth voice share another. Each pin is a handful of resistors of different sizes all pulling on one wire, and the harder the wire is already being pulled, the less one more voice moves it. Loudness on this chip is a curve.
 
-The two formulas below describe the two curves. They come from measurements of real consoles by Shay Green, and have been used by emulators ever since.
+The two formulas below describe the two curves. They were fitted to measurements of real consoles, and emulators have used them ever since.
 
 ```js replaces #mix
 function mix() {
@@ -1795,7 +1814,7 @@ boards[4] = function (board) {
 };
 ```
 
-The real board does not know what a line is. It watches one address wire of the picture chip, which happens to twitch once per line when the chip moves from fetching background tiles to fetching sprite tiles, around dot 260. That is the reason `runFrame` stops at dot 260 to call `endOfLine`.
+The real board does not know what a line is. It watches one address wire of the picture chip, which happens to twitch once per line when the chip moves from fetching background tiles to fetching sprite tiles, around dot 260. That is the reason `runFrame` in §#frame stops at dot 260 to call `endOfLine`.
 
 ## Counting dots
 
@@ -1821,7 +1840,7 @@ let linesPerFrame = 262, dotsPerCycle = 3;
 let lineIsStale = true, frameIsDone = false, frameIsOdd = false, skipsADot = true;
 ```
 
-`dotsDone` counts every dot since power-on, the way `cpu.clock` counts every cycle. Comparing the two says how far behind the chip is. The second line holds two numbers that have been written as plain digits until now. They get names because "Fifty hertz" will change them.
+`dotsDone` counts every dot since power-on, the way `cpu.clock` counts every cycle. Comparing the two says how far behind the chip is. The second line holds two numbers that have been written as plain digits until now. They get names because "Fifty hertz" will change them. The third line is four switches. The first two are used in this chapter. The other two are about a missing dot, and wait for "The last cycle of an instruction".
 
 ### A line in two halves
 
@@ -1887,7 +1906,9 @@ Dot 0 of every line is idle, so pixel *x* is shown on dot *x* + 1.
 
 The camera's two copies now happen where the chip does them. The sideways half is copied from `nextCamera` on dot 257, just after the last pixel, and not at the start of the next line. That sounds like the same thing and is not. A game that writes a new scroll during the gap at the end of a line has to get it in before dot 257. If it is late, the scroll takes effect a line later than it meant. Programmers counted cycles to hit that window, and now their counting works.
 
-The two `watchWire` lines stand where `endOfLine` stood in §#frame. They tell the cartridge which sheet of tiles the chip is reading from, and the next chapter is about them.
+The `watchWire` lines stand where `endOfLine` stood in §#frame. They tell the cartridge which sheet of tiles the chip is reading from, and the next chapter is about them.
+
+Four more lines are appointments kept for later chapters, pinned here to the dots they happen on. `beginBlank` raises the frame-finished flag and sends the NMI, with some care about who is watching, and the line on dot 338 drops a dot from every other frame: both are in "The last cycle of an instruction". `searchSprites` and `overflowAt` are in "How the chip finds eight sprites". `startOfLine` is a hook for one board, in "The biggest board".
 
 ### Catching up
 
@@ -1918,17 +1939,15 @@ function runFrame() {
 }
 ```
 
-One instruction, then the sound it had time for, then the dots it had time for. A frame is over when the beam reaches line 241 and the picture is complete, which is also the moment the NMI is sent. So `runFrame` now returns just as the game wakes up, where it used to return just as the game fell asleep.
+One instruction, then the dots it had time for, then the sound it had time for. A frame is over when the beam reaches line 241 and the picture is complete, which is also the moment the NMI is sent. So `runFrame` now returns just as the game wakes up, where it used to return just as the game fell asleep.
 
 ### What is still a line at a time
 
-This is not an exact picture chip, and three things remain approximate.
+This is not an exact picture chip. One thing remains approximate for good.
 
 A line is composed from where the camera stood at its first dot. The real camera steps one tile to the right every eight dots, so a game that writes a new *address* to `$2006` in the middle of a visible line gets, on a console, a picture that continues from that tile at that dot. We compose the rest of the line as if the new address had been there from the left edge. Changing the scroll, the mask or the control byte in mid-line is right. Changing the address is off by however far across the beam was.
 
-The sprite list is read when a line is composed. The real chip reads it during the line before.
-
-And two events that happen on the very same dot are settled in whatever order the code above puts them. A game that reads the status byte on the exact dot the vertical blank begins sees, on a console, neither the flag nor the NMI for that frame. Here it sees the flag one read later.
+Two more things would be wrong if the book stopped here, and each gets a chapter. With only `drawSprites` from "Why sprite zero matters", the sprite list would be read when a line is composed, where the real chip reads it during the line before. And two events that fall on the very same dot, a read of the status byte and the start of the vertical blank, would be settled in whatever order the code happened to put them.
 
 ## The address wire
 
@@ -1936,7 +1955,7 @@ Board 4 counts lines, and "Bigger cartridges" admitted that it does not really k
 
 A cartridge is wired to the picture chip's address wires, because the chip reads tiles out of the cartridge all day long. The picture chip's address space puts the first sheet of tiles at `$0000` and the second at `$1000`. So one wire, the one worth 4,096, is off whenever the chip reads from the first sheet and on whenever it reads from the second. Board 4 watches that one wire and counts the times it goes from off to on.
 
-Now look at what the chip reads during one line. For the 256 dots of picture it fetches background tiles. Then, from dot 257, it fetches the tiles for the sprites on the *next* line. Then at dot 321 it goes back to the background and fetches the first two tiles of the next line. Nearly every game keeps its background in the first sheet and its sprites in the second. So the wire is off all the way across the picture, goes on at about dot 260, and goes off again at about dot 324. Once per line. The board has a line counter without knowing anything about lines.
+Now look at what the chip reads during one line. For the 256 dots of picture it fetches background tiles. Then, from dot 257, it fetches the tiles for the sprites on the *next* line. Then at dot 321 it goes back to the background and fetches the first two tiles of the next line. Nearly every game keeps its background in the first sheet and its sprites in the second. So the wire is off all the way across the picture, goes on at dot 261, and goes off again at dot 325. Once per line. The board has a line counter without knowing anything about lines.
 
 ```js
 let wireIsHigh = false;
@@ -1952,13 +1971,13 @@ function watchWire(address) {
 
 Being honest about the wire explains three things a line counter could not.
 
-**The sheets matter.** §#dot reports where the chip is reading from twice per line, using the two bits of the control byte that choose the sprite sheet and the background sheet. If a game puts its sprites in the first sheet and its background in the second, the wire rises at dot 324 where it used to rise at dot 260, and the interrupt comes a fifth of a line later. If a game puts both in the same sheet, the wire never moves and the counter never counts. The people who wrote games for this board had to know that, and now a game that gets it wrong is wrong here in the same way.
+**The sheets matter.** §#dot reports where the chip is reading from three times per line, using the two bits of the control byte that choose the sprite sheet and the background sheet: at dot 5, when the first background tile of the line is being fetched, at dot 261 for the sprites, and at dot 325 for the background again. If a game puts its sprites in the first sheet and its background in the second, the wire rises at dot 325 where it used to rise at dot 261, and the interrupt comes a fifth of a line later. If a game puts both in the same sheet, the wire never moves and the counter never counts. The people who wrote games for this board had to know that, and now a game that gets it wrong is wrong here in the same way.
 
 **Tall sprites are a special case.** A sprite 16 pixels tall takes its tiles from either sheet, tile by tile. We report the second sheet for them, which is what the wire does on any line with fewer than eight sprites, since the chip fills its empty slots by fetching tile `$FF`.
 
-**The processor can move the wire by hand.** The camera register is the address the chip puts on its wires whenever the picture is switched off. So a game can point the camera at `$1000`, then at `$0000`, then at `$1000` again, and the board will count two lines that never happened. That is why `watchWire` is also called from two places in "The eight mailboxes": when the second write to `$2006` lands, and whenever `$2007` moves the camera along. A few games tick the counter this way on purpose. The cartridges that test this board do it constantly.
+**The processor can move the wire by hand.** The camera register is the address the chip puts on its wires whenever the picture is switched off. So a game can point the camera at `$1000`, then at `$0000`, then at `$1000` again, and the board will count two lines that never happened. That is why `watchWire` is also called from two places in "The eight mailboxes": when the second write to `$2006` lands, and whenever `$2007` moves the camera along. A few games tick the counter this way on purpose. The cartridges that test this board do it constantly. The same thing happens once a frame with no help from the game: when the last line of picture is finished the chip stops fetching and lets the camera's address back onto the wires, which is the `watchWire` on line 240 in §#dot.
 
-One part of the real board is missing. It ignores a rise that comes too soon after the wire last fell, so that the quick flicker of ordinary tile fetches is not counted. We report the wire only at the two moments in a line that matter, so there is no flicker to ignore.
+One part of the real board is missing. It ignores a rise that comes too soon after the wire last fell, so that the quick flicker of ordinary tile fetches is not counted. We report the wire only at the three moments in a line that matter, so there is no flicker to ignore.
 
 ## The last cycle of an instruction
 
@@ -2684,9 +2703,9 @@ The extra memory at `$5C00` has four styles, and they decide who may touch it. I
 
 ### What is missing, and a warning
 
-Two parts of the real board are not here. It has two more pulse voices and a channel for raw samples, heard only on a Japanese console, like the voices in the last chapter. And it can split the screen down a vertical line, with the left side scrolling separately, which exactly one game used.
+Two parts of the real board are not here. It has two more pulse voices and a channel for raw samples, heard only on a Japanese console, like the voices in the last chapter. And it can split the screen down a vertical line, with the left side scrolling separately, which two games used.
 
-The warning is about evidence. The banks, the tables, the multiplier, the line counter and the per-tile palettes are each checked by a test in "How we know it works", against cartridges those tests build for themselves, and the board runs the three small programs the community has written to exercise it. No test here has run a real game on this board.
+The warning is about evidence. The banks, the tables, the multiplier, the line counter and the per-tile palettes are each checked by a test in "How we know it works", against cartridges those tests build for themselves, and the board has been watched running the three small programs the community has written to exercise it. No test here has run a real game on this board, and the same is true of the three boards in the chapter before.
 
 ## Tint and grey
 
@@ -2699,13 +2718,13 @@ The mask byte at `$2001` has eight switches and the book has used four of them: 
 | 6 | Tint green: red and blue are dimmed |
 | 7 | Tint blue: red and green are dimmed |
 
-Both come from how the chip makes a television signal. It does not send red, green and blue. It sends a brightness, and on top of that a wave whose timing against a reference says which hue. The sixteen columns of the colour table in "The palette" are sixteen timings.
+Both come from how the chip makes a television signal. It does not send red, green and blue. It sends a brightness, and on top of that a wave whose timing against a reference says which hue. Twelve of the sixteen columns of the colour table in "The palette" are twelve timings.
 
 The grey switch forces the low four bits of the colour number to zero. That lands every colour in column 0, the column with no wave on it, so what is left is the brightness alone: one of four greys.
 
 The tint switches each pick a third of the wave's cycle and pull the signal down for that third. A television reads that as *less* of the two primaries that live there. So "tint red" does not add red. It takes away green and blue, and the picture gets darker as well as redder. Switch on all three and nothing is tinted: the whole picture just dims, which games use for a fade or for a pause screen.
 
-We do not model the wave. We keep eight colour tables, one for each combination of the three tints: the plain one from before, and seven copies with the right primaries dimmed by a quarter.
+In this chapter we do not model the wave. The next one does. For now we keep eight colour tables, one for each combination of the three tints: the plain one from before, and seven copies with the right primaries dimmed by a quarter.
 
 ```js #tints replaces #colour
 const tints = [colours];
@@ -2729,7 +2748,7 @@ European consoles wire the red and green switches the other way round. "Fifty he
 
 ## Where the colours come from
 
-"How a scanline is drawn" gave the television's 64 colours as a table of numbers and did not say where the numbers came from. "Tint and grey" then dimmed them by a rule of thumb. Both can be worked out, and this chapter does it, because the way this console makes colour is unlike any machine since.
+"How pictures are stored" gave the television's 64 colours as a table of numbers and did not say where the numbers came from. "Tint and grey" then dimmed them by a rule of thumb. Both can be worked out, and this chapter does it, because the way this console makes colour is unlike any machine since.
 
 The picture chip does not know what red is. It has no red, green and blue outputs. It has one pin, and on that pin it makes the signal an American television of 1983 expected to find coming down an aerial. Colour in that signal is a matter of *timing*.
 
@@ -2835,7 +2854,7 @@ const europe = {
 let region = "america";
 ```
 
-The American numbers are not written out again. They are whatever the book has said up to this point, collected.
+The American numbers are not written out again. They are whatever the book has said up to this point, collected. `skipsADot` is the missing dot from "The last cycle of an instruction", which the European chip does not have.
 
 ```js
 function chooseRegion(name) {
@@ -2883,6 +2902,8 @@ The difference that breaks games outright is the vertical blank. Seventy lines a
 
 Inserting a cartridge builds its board, decides which of the two consoles it wants, clears the console's memory, and wakes the processor. If the cartridge has a battery and a saved game is handed in with it, the save goes back into its memory first; the chapter after this one says where saves are kept. From then on, calling `runFrame` sixty times a second is the whole job.
 
+The sound chip is woken ten cycles before the processor. The processor spends its first cycles finding its start address while the sound chip's metronome is already running, and one of the test cartridges measures the gap. The reset button wakes both again and leaves memory alone. It also puts the metronome back in whichever of its two modes the game last chose, as the real chip does.
+
 ```js
 function insertCartridge(file, savedGame) {
   cartridge = readCartridge(file);
@@ -2923,6 +2944,8 @@ Everything up to this point is the machine, and none of it knows what a browser 
 ### Picture and pace
 
 A browser calls `tick` each time the display is ready for a new image. Displays run at different speeds, so we do not assume one call means one frame. We keep count of how much real time has passed and run as many NES frames as that time has earned. How long a frame lasts follows from the numbers in "Fifty hertz": 341 dots a line, so many lines, so many dots a second. It comes to 16.64 milliseconds for an American console and 20.00 for a European one.
+
+`tick` mentions four things from chapters still to come, each one line. Time can run backwards, and every frame is kept for that purpose: "Stopping time". Controllers are asked what is pressed: "The light gun and a second player". And after the picture is painted, `showInside` may paint some more: "Looking inside".
 
 ```js host
 const canvas = document.getElementById("screen");
@@ -2999,7 +3022,7 @@ The filter removes the steady offset in the chip's output, which a loudspeaker c
 
 ### Buttons
 
-The keys work only while the screen has the keyboard's attention, so that arrow keys still scroll the book the rest of the time. Click the screen to play.
+The keys work only while the screen has the keyboard's attention, so that arrow keys still scroll the book the rest of the time. Click the screen to play. There are two tables of keys because there are two controllers, and the second player's keys are on the left of the keyboard.
 
 ```js host
 const keys = {
@@ -3123,7 +3146,7 @@ A real cartridge saves at the instant the game writes, because the write *is* th
 
 ## The light gun and a second player
 
-The second controller port has been half-built since "The controller". `readController` already takes a number that says which port is being read, and there have been two entries in `controllers` all along. This chapter plugs things into the second port: another player, or a gun.
+The second controller port has been half-built since "Eight buttons, one wire". `readController` already takes a number that says which port is being read, and there have been two entries in `controllers` all along. This chapter plugs things into the second port: another player, or a gun.
 
 ### A gun that cannot aim
 
@@ -3177,7 +3200,7 @@ addEventListener("pointerup", () => { gun.trigger = false; });
 
 ### A second player
 
-The second player needs nothing new inside the machine. They need keys. `onKey` in "The page around the machine" looks a key up in two tables, and a key found in the second one is held on controller 1: W, A, S and D for directions, G and F for the two buttons.
+The second player needs nothing new inside the machine. They need keys. `onKey` in "Turning it on" looks a key up in two tables, and a key found in the second one is held on controller 1: W, A, S and D for directions, G and F for the two buttons.
 
 Two people at one keyboard is cramped, and many keyboards cannot report more than a few keys held at once. So the page also reads real controllers.
 
@@ -3255,11 +3278,11 @@ function thaw(frozen) {
 
 `freeze` copies them. `structuredClone` is the browser's own way to copy a thing and everything inside it, typed arrays included. Beside the parts it puts three things from the board, and then the second half of the list, `loose`: every free-standing number and switch that was declared with `let` somewhere in the book and matters from one instruction to the next.
 
-JavaScript has no way to ask for those by name, so they are written out here, and written out again in `thaw`. This is the most fragile code in the book. A later chapter that adds a `let` and forgets to add it to both lists has broken the feature, and nothing will say so. A test in "How we know it works" stands guard: it freezes a running machine, lets it run on, thaws it, runs it again and insists on the same picture and the same sound.
+JavaScript has no way to ask for those by name, so they are written out here, and written out again in `thaw`. This is the most fragile code in the book. A later chapter that adds a `let` and forgets to add it to both lists has broken the feature, and nothing will say so. A test in "How we know it works" stands guard: it freezes a running machine, lets it run on, thaws it, runs it again and insists on the same picture, the same clock and the same place in the program.
 
-The boards are the reason for `board.freeze` and `board.thaw`. Each board keeps what it remembers in variables of its own, out of reach from here. So each one hands them over when asked and takes them back later. Boards 1, 4 and 9 got a line apiece for this, and the three most recent boards keep everything in one object so that they can hand over the object. A plain board remembers nothing and answers `null`.
+The boards are the reason for `board.freeze` and `board.thaw`. Each board keeps what it remembers in variables of its own, out of reach from here. So each one hands them over when asked and takes them back later. Boards 1, 4 and 9 got a line apiece for this, and the boards from "Sound on the cartridge" and "The biggest board" keep everything in one object so that they can hand over the object. A plain board remembers nothing and answers `null`.
 
-`pour` puts a moment back. It does not swap the old arrays for the saved ones. It copies the saved bytes *into* the arrays that are already there, because the rest of the book holds on to those arrays. `screen`'s drawing code, board 5's borrowed tables and the page's sound code all kept hold of an array when they started and would never hear of a replacement.
+`pour` puts a moment back. It does not swap the old arrays for the saved ones. It copies the saved bytes *into* the arrays that are already there, because the rest of the book holds on to those arrays. `memory` and `pulses` are constants and cannot be pointed anywhere else, and board 5 took a piece of `ppu.tables` for itself when it was built and would never hear of a replacement.
 
 `thaw` clones the moment before pouring it, so that a moment can be gone back to more than once. Its last line tells the picture chip that whatever it had half-drawn belongs to another time.
 
@@ -3321,7 +3344,7 @@ Everything so far has shown the machine from outside: a picture and a sound. Thi
 
 The processor reads bytes and acts on them. A *disassembler* reads the same bytes and writes down what the processor would do: `A9 05` comes back as `LDA #$05`. People who take games apart live in this view.
 
-We already have what it needs. The table of instructions built in "Filling in the instructions" holds each instruction's name, and for most of them the way it finds its operand. Building the listing from the same table has a pleasant result. The listing cannot disagree with the machine about what a byte means.
+We already have what it needs. The table of instructions built in "The fifty-six instructions" holds each instruction's name, and for most of them the way it finds its operand. Building the listing from the same table has a pleasant result. The listing cannot disagree with the machine about what a byte means.
 
 ```js
 const operandShapes = {
@@ -3729,7 +3752,7 @@ The program is assembled for address `$8000`, but the vectors are fetched from `
 
 ### Into the slot
 
-The last block of the book pushes the cartridge in and lets the clock run. This is the line that started the ball you have been watching since the first page.
+The last block of the page's own code pushes the cartridge in and lets the clock run. This is the line that started the ball you have been watching since the first page.
 
 ```js host
 insertCartridge(demoCartridge());
@@ -4419,33 +4442,28 @@ What these tests cannot say is that a game *looks* right. A cartridge that print
 
 ## What this book leaves out
 
-A reader who wants to keep going should know exactly where the edges are.
+A reader who wants to keep going should know exactly where the edges are. Where a test cartridge marks the edge, "How we know it works" has it listed as a known gap.
 
 - **The jam.** The twelve opcodes that freeze a real processor are treated as pauses, and the seven unstable ones always give their most common answer.
-- **The last few dots.** The picture chip is brought up to the exact dot whenever the processor looks at it, but a line is still composed in one go. "Counting dots" lists what that leaves: a new address written in the middle of a visible line, the sprite list being read a line late, and two things landing on the same dot. A game with timing as tight as Battletoads may still show a flicker where a console shows none.
-- **Interrupts between cycles.** The processor notices an interrupt only between instructions. A real one decides a cycle before the instruction ends, which makes `CLI`, `SEI` and `PLP` take effect one instruction late and can let an NMI steal a `BRK`. Almost no game can tell, and a few test cartridges can.
-- **The mixer.** The five voices are added in a straight line. The real output bends, so that a loud fifth voice makes the triangle and the noise quieter.
-- **Other boards.** Eleven kinds of cartridge are built. There were over two hundred, and some of the rest carry extra sound chips of their own.
-- **Other things to plug in.** Two ordinary controllers are all there is: no light gun, no four-player adapter, no disk drive.
-- **The television.** Colours come from a table. A real set smears neighbouring dots into each other, and some games draw patterns that depend on it.
+- **The camera in mid-line.** The picture chip is brought up to the exact dot whenever the processor looks at it, but a line is still composed in one go. A new address written to `$2006` in the middle of a visible line takes hold from the left edge of what is still to be drawn, where a console carries on from the tile the beam had reached.
+- **Wasted reads.** A real processor reads memory on every cycle, including the cycles in which it is only working something out, and some of those reads land on the wrong address before the right one. Aimed at a mailbox, a wasted read counts. Ours are not made.
+- **Wires that remember.** Reading an address where nothing answers gives, on a console, whatever was last on the wires. Here it gives zero, except for the one case in "Eight buttons, one wire".
+- **Writes on the tick.** A write to a sound voice on the very cycle the metronome ticks is taken before the tick. The chip ticks first.
+- **How the fifth voice steals.** Fetching a sample byte costs the processor four cycles here. On a console it costs up to four, depending on what the processor was doing, and if it lands on a read of the controller it can make the controller lose a button. Games that play samples read the controller twice and compare for that reason.
+- **The rest of four boards.** Board 5 has no sound and cannot split the screen sideways. Board 69 plays tones without noise or envelopes. Boards 24 and 26 ignore the less common ways of arranging their picture banks. Board 4 is the commoner of two versions of its chip. None of the four boards from "Sound on the cartridge" and "The biggest board" has been checked against a real game.
+- **Other boards.** Fifteen kinds of cartridge are built. There were over two hundred, among them two more with sound chips, one of which is a small FM synthesiser.
+- **Other things to plug in.** Two controllers and a light gun are all there is: no four-player adapter, no paddle, no keyboard, no disk drive.
+- **The television's blur.** Every pixel is a clean square. A real set smears neighbouring dots into each other along the line, and some games draw patterns that depend on it.
+- **Keeping a moment.** Saved moments and the rewind pile are lost when the page is closed.
 
-Each of these is a self-contained piece of work, and the structure of the book shows where it would go. The biggest is the second: making `composeLine` step the camera tile by tile as the beam moves, which is the last step from this emulator to an exact one.
+Each of these is a self-contained piece of work, and the structure of the book shows where it would go. The biggest is the second: making `composeLine` step the camera tile by tile as the beam moves, which is the last step from this picture chip to an exact one. The most rewarding is probably the blur.
 
 ## Colophon
 
-The source of this book is one Markdown file. A short script reads it and writes two things: this page, and a file called `nes.js` containing only the code blocks. Blocks marked *host* go into the page but not into `nes.js`, so the bare machine can be run and tested without a browser.
+The source of this book is one Markdown file. A short script reads it and writes three things: this page, a file called `nes.js` containing only the machine, and a file called `nes.test.js` containing the machine's tests. Blocks marked *host* go into the page and not into `nes.js`, so the bare machine can be run without a browser. Blocks marked *test* go only into the third file.
 
-The source, the script and the tests are at [github.com/sadovsky/literate_nes](https://github.com/sadovsky/literate_nes).
+The source and the script are at [github.com/sadovsky/literate_nes](https://github.com/sadovsky/literate_nes). `npm test` weaves the book and runs every test in it.
 
-The machine is tested against cartridges written by the NES development community for exactly this purpose. Every claim below is a test that runs each time the book changes.
+The cartridges the tests rely on were written by the NES development community, most of them by Shay Green and Kevin Horton, and the facts in these chapters are theirs and their colleagues': worked out over thirty years with oscilloscopes, logic analysers, and in the end photographs of the chips themselves, and written down on the NESdev wiki for anyone to read.
 
-- The processor matches `nestest`, a log of a real console's registers, flags and cycle count before every instruction, for all 8,991 lines: the official instructions and then the unofficial ones.
-- It passes the instruction and instruction-timing cartridges by Shay Green (blargg), which means every opcode that does not jam the chip gives the right answer and costs the right number of cycles.
-- The picture chip passes all eleven sprite-zero cartridges: the eight that ask *whether* the hit happens and the three that ask on *which dot*. The vertical blank ends on the right dot. The palette, the sprite list and picture memory behave through the mailboxes.
-- It fails the cartridges that read the status byte on the very dot the vertical blank begins, that time the NMI to the cycle, or that ask exactly when the too-many-sprites flag goes up. Those are the edges listed in the last chapter.
-- The sound chip passes for note lengths, for the metronome's timing and its interrupt, and for the fifth voice and its sixteen speeds. It fails one cartridge, which checks that the metronome holds its interrupt up for three cycles in a row.
-- Board 4 passes the cartridges that tick its counter through the address wire, by the picture chip and by hand. It fails the one that times the interrupt to the dot.
-- Boards 7, 9, 11, 34, 66 and 71 are tested with cartridges the tests build for themselves, in which every bank is filled with its own number.
-- Both consoles run frames of the right length: 29,780⅔ processor cycles at sixty hertz and 33,247½ at fifty.
-
-Before the chapters from "The fifth voice" onward were written, the machine was also run against a dozen freely released homebrew programs on boards 0 to 4, including a vertical shooter with a split status bar on board 4.
+Before the chapters from "The fifth voice" onward were written, the machine was also run against a dozen freely released homebrew programs on boards 0 to 4, including a vertical shooter with a split status bar on board 4. No commercial game was used to write or test this book.
