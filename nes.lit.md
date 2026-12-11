@@ -128,6 +128,12 @@ function makeBoard(cart) {
 
     command(address, value) {},     // a write to ROM: clever boards listen for these
     endOfLine() {},                 // the picture chip finished a line: one board counts them
+    startOfLine(y) {},              // or began one: another board counts those
+    everyCycle() {},                // a processor cycle went by: some boards keep time
+    voice() { return 0; },          // the board's own sound, if it makes any
+    tableRead(address) { return null; },      // the board's own answer for a tile table, if it has one
+    freeze() { return null; },      // whatever else the board would need written down to be rebuilt
+    thaw(frozen) {},
   };
 
   for (let window = 0; window < 4; window++) board.showProgram(window, window);
@@ -135,7 +141,7 @@ function makeBoard(cart) {
 
   const wiring = boards[cart.boardNumber];
   if (!wiring) throw new Error("This book does not build board " + cart.boardNumber + " yet.");
-  wiring(board);
+  wiring(board, cart);
   return board;
 }
 
@@ -788,8 +794,9 @@ const ppu = {
 function pictureRead(address) {
   address &= 0x3FFF;
   if (address < 0x2000) return board.ppuRead(address);
-  if (address < 0x3F00) return ppu.tables[tableOffset(address)];
-  return ppu.palette[paletteSlot(address)];
+  if (address >= 0x3F00) return ppu.palette[paletteSlot(address)];
+  const boardsAnswer = board.tableRead(address);
+  return boardsAnswer === null ? ppu.tables[tableOffset(address)] : boardsAnswer;
 }
 
 function pictureWrite(address, value) {
@@ -819,7 +826,8 @@ function tableOffset(address) {
               : wiring === "horizontal" ? position >> 1
               : wiring === "low" ? 0
               : wiring === "high" ? 1
-              : position;
+              : wiring === "four" ? position
+              : wiring[position];
   return table * 1024 + (address & 0x3FF);
 }
 ```
@@ -1340,7 +1348,7 @@ function mix() {
     if (audible && dutyShapes[pulse.duty][pulse.step]) square += loudness(pulse);
   }
   const hiss = noise.length > 0 && !(noise.shifter & 1) ? loudness(noise) : 0;
-  return 0.00752 * square + 0.00851 * triangleShape[triangle.step] + 0.00494 * hiss + 0.00335 * sampler.level;
+  return 0.00752 * square + 0.00851 * triangleShape[triangle.step] + 0.00494 * hiss + 0.00335 * sampler.level + board.voice();
 }
 ```
 
@@ -1483,6 +1491,7 @@ let soundDone = 0, sampleClock = 0, sampleSum = 0, sampleCount = 0, evenCycle = 
 
 function runSound(behind = 0) {
   for (; soundDone < cpu.clock - behind; soundDone++) {
+    board.everyCycle();
     evenCycle = !evenCycle;
     if (evenCycle) {
       for (const pulse of pulses)
@@ -1662,7 +1671,7 @@ The four registers choose the table wiring, how the windows are grouped, and whi
 
 ```js
 boards[1] = function (board) {
-  const settings = [0x0C, 0, 0, 0];          // layout, pictures A, pictures B, program
+  let settings = [0x0C, 0, 0, 0];            // layout, pictures A, pictures B, program
   let collected = 0, count = 0, lastWrite = -1;
 
   function apply() {
@@ -1699,6 +1708,8 @@ boards[1] = function (board) {
     }
     apply();
   };
+  board.freeze = () => [settings, collected, count, lastWrite];
+  board.thaw = frozen => { [settings, collected, count, lastWrite] = frozen; };
   apply();
 };
 ```
@@ -1713,7 +1724,7 @@ Its special trick is a counter. The game loads it with a number, and the board c
 
 ```js
 boards[4] = function (board) {
-  const bank = [0, 2, 4, 5, 6, 7, 0, 1];
+  let bank = [0, 2, 4, 5, 6, 7, 0, 1];
   let choice = 0, countFrom = 0, counter = 0, restart = false, armed = false;
 
   function apply() {
@@ -1749,6 +1760,8 @@ boards[4] = function (board) {
     if (counter === 0 && armed) board.wantsInterrupt = true;
   };
 
+  board.freeze = () => [bank, choice, countFrom, counter, restart, armed];
+  board.thaw = frozen => { [bank, choice, countFrom, counter, restart, armed] = frozen; };
   apply();
 };
 ```
@@ -1830,6 +1843,7 @@ function oneDot() {
   if ((y < 240 || y === lastLine) && showingAnything()) {
     if (dot === 256) moveCameraDown();
     if (dot === 257) ppu.camera = (ppu.camera & 0x7BE0) | (ppu.nextCamera & 0x041F);
+    if (dot === 4) board.startOfLine(y);
     if (dot === 5 || dot === 325) watchWire(ppu.control & 0x10 ? 0x1000 : 0);     // the chip reads the background sheet
     if (dot === 261) watchWire(ppu.control & 0x28 ? 0x1000 : 0);                  // then turns to the sprite sheet
     if (dot === 304 && y === lastLine) ppu.camera = (ppu.camera & 0x041F) | (ppu.nextCamera & 0x7BE0);
@@ -2148,8 +2162,8 @@ The board watches the picture chip's address wires, as board 4 does. But it is n
 
 ```js
 boards[9] = function (board) {
-  const sheets = [[0, 0], [0, 0]];            // for each half of picture memory: the sheet after $FD, the sheet after $FE
-  const latch = [0, 0];                       // which of the two each half is showing
+  let sheets = [[0, 0], [0, 0]];              // for each half of picture memory: the sheet after $FD, the sheet after $FE
+  let latch = [0, 0];                         // which of the two each half is showing
 
   function apply() {
     for (let half = 0; half < 2; half++)
@@ -2178,6 +2192,8 @@ boards[9] = function (board) {
     return value;
   };
 
+  board.freeze = () => [sheets, latch];
+  board.thaw = frozen => { [sheets, latch] = frozen; };
   apply();
 };
 ```
@@ -2185,6 +2201,265 @@ boards[9] = function (board) {
 The swap happens *after* the byte is read, so the magic tile itself is drawn from the old sheet, and the tiles to its right come from the new one. This works here because `drawBackground` reads tiles in the same order the chip does, left to right, and because board 9 is asked for every byte through `ppuRead`, exactly as the real board sees every fetch on its wires.
 
 The program side is ordinary, with one oddity: only the first 8K window moves. The other three are pinned to the last three banks.
+
+## Sound on the cartridge
+
+TODO prose
+
+```js
+function konami(wiresCrossed) {
+  return function (board) {
+    const my = {
+      voices: [0, 1, 2].map(() => ({ on: false, period: 0, timer: 0, step: 0, level: 0, duty: 0, steady: false, total: 0 })),
+      countFrom: 0, counter: 0, thirds: 341, counting: false, countAgain: false, byCycle: false,
+    };
+    board.showProgram(3, -1);
+
+    board.command = (address, value) => {
+      if (wiresCrossed) address = (address & 0xFFFC) | ((address & 1) << 1) | ((address >> 1) & 1);
+      const row = address & 0xF000, part = address & 3;
+
+      if (row === 0x8000) { board.showProgram(0, value * 2); board.showProgram(1, value * 2 + 1); }
+      else if (row === 0xC000) board.showProgram(2, value);
+      else if (row === 0xD000) board.showPictures(part, value);
+      else if (row === 0xE000) board.showPictures(4 + part, value);
+      else if (row === 0xF000) {
+        if (part === 0) my.countFrom = value;
+        if (part === 1) {
+          my.countAgain = (value & 1) !== 0;
+          my.counting = (value & 2) !== 0;
+          my.byCycle = (value & 4) !== 0;
+          if (my.counting) { my.counter = my.countFrom; my.thirds = 341; }
+        }
+        if (part === 2) my.counting = my.countAgain;
+        if (part > 0) board.wantsInterrupt = false;
+      }
+      else if (part === 3) { if (row === 0xB000) board.mirroring = ["vertical", "horizontal", "low", "high"][(value >> 2) & 3]; }
+      else {
+        const voice = my.voices[(row >> 12) - 9];
+        if (part === 0) { voice.level = value & (row === 0xB000 ? 0x3F : 0x0F); voice.duty = (value >> 4) & 7; voice.steady = (value & 0x80) !== 0; }
+        if (part === 1) voice.period = (voice.period & 0xF00) | value;
+        if (part === 2) {
+          voice.period = (voice.period & 0x0FF) | ((value & 0x0F) << 8);
+          voice.on = (value & 0x80) !== 0;
+          if (!voice.on) voice.step = voice.total = 0;
+        }
+      }
+    };
+
+    board.everyCycle = () => {
+      my.voices.forEach((voice, n) => {
+        if (--voice.timer >= 0) return;
+        voice.timer = voice.period;
+        if (n < 2) voice.step = (voice.step + 1) & 15;
+        else if (++voice.step === 14) voice.step = voice.total = 0;
+        else if (voice.step % 2 === 0) voice.total = (voice.total + voice.level) & 0xFF;
+      });
+
+      if (!my.counting) return;
+      if (!my.byCycle) {
+        my.thirds -= 3;
+        if (my.thirds > 0) return;
+        my.thirds += 341;
+      }
+      if (my.counter === 0xFF) { my.counter = my.countFrom; board.wantsInterrupt = true; }
+      else my.counter++;
+    };
+
+    board.voice = () => {
+      const [first, second, saw] = my.voices;
+      let level = saw.on ? saw.total >> 3 : 0;
+      for (const pulse of [first, second])
+        if (pulse.on && (pulse.steady || pulse.step <= pulse.duty)) level += pulse.level;
+      return 0.00752 * level;
+    };
+
+    board.freeze = () => my;
+    board.thaw = frozen => Object.assign(my, frozen);
+  };
+}
+
+boards[24] = konami(false);
+boards[26] = konami(true);
+```
+
+TODO
+
+```js
+const sunsoftLevels = [0, ...Array.from({ length: 15 }, (_, step) => 0.1 * 1.4125 ** (step - 14))];
+
+boards[69] = function (board, cart) {
+  const my = {
+    choice: 0, lowBank: 0, lowIsMemory: false,
+    counter: 0, counting: false, asking: false,
+    register: 0,
+    tones: [0, 1, 2].map(() => ({ period: 0, timer: 0, high: false, level: 0, on: false })),
+  };
+  board.showProgram(3, -1);
+
+  board.command = (address, value) => {
+    const row = address & 0xE000;
+    if (row === 0x8000) my.choice = value & 15;
+    else if (row === 0xC000) my.register = value & 15;
+    else if (row === 0xA000) {
+      if (my.choice < 8) board.showPictures(my.choice, value);
+      else if (my.choice === 8) { my.lowIsMemory = (value & 0x80) !== 0; my.lowBank = value & 0x3F; }
+      else if (my.choice < 12) board.showProgram(my.choice - 9, value);
+      else if (my.choice === 12) board.mirroring = ["vertical", "horizontal", "low", "high"][value & 3];
+      else if (my.choice === 13) { my.asking = (value & 1) !== 0; my.counting = (value & 0x80) !== 0; board.wantsInterrupt = false; }
+      else if (my.choice === 14) my.counter = (my.counter & 0xFF00) | value;
+      else my.counter = (my.counter & 0x00FF) | (value << 8);
+    }
+    else if (my.register < 6) {
+      const tone = my.tones[my.register >> 1];
+      tone.period = my.register & 1 ? (tone.period & 0x0FF) | ((value & 15) << 8) : (tone.period & 0xF00) | value;
+    }
+    else if (my.register === 7) my.tones.forEach((tone, n) => { tone.on = !(value & (1 << n)); });
+    else if (my.register >= 8 && my.register <= 10) my.tones[my.register - 8].level = value & 15;
+  };
+
+  const plainRead = board.cpuRead;
+  board.cpuRead = address => {
+    if (address >= 0x8000 || address < 0x6000 || my.lowIsMemory) return plainRead.call(board, address);
+    return cart.program[(wrap(my.lowBank, cart.program.length >> 13) << 13) + (address & 0x1FFF)];
+  };
+
+  board.everyCycle = () => {
+    if (my.counting) {
+      my.counter = (my.counter - 1) & 0xFFFF;
+      if (my.counter === 0xFFFF && my.asking) board.wantsInterrupt = true;
+    }
+    for (const tone of my.tones)
+      if (++tone.timer >= 16 * Math.max(1, tone.period)) { tone.timer = 0; tone.high = !tone.high; }
+  };
+
+  board.voice = () => {
+    let level = 0;
+    for (const tone of my.tones) if (tone.on && tone.high) level += sunsoftLevels[tone.level];
+    return level;
+  };
+
+  board.freeze = () => my;
+  board.thaw = frozen => Object.assign(my, frozen);
+};
+```
+
+## The biggest board
+
+TODO prose
+
+```js
+boards[5] = function (board, cart) {
+  const my = {
+    programStyle: 3, pictureStyle: 0, extraStyle: 0,
+    program: [0, 0, 0, 0, 0xFF],                       // what was written to $5113 … $5117
+    memoryAt: [-1, -1, -1, -1],                        // for each program window: where in the board's memory, or −1 for ROM
+    spriteSheets: [0, 0, 0, 0, 0, 0, 0, 0], backgroundSheets: [0, 0, 0, 0], highBits: 0,
+    backgroundWindow: [0, 0, 0, 0, 0, 0, 0, 0], backgroundWrittenLast: false,
+    lineWanted: 0, linesSeen: 0, armed: false, pending: false, inFrame: false,
+    factors: [0xFF, 0xFF],
+    lastTile: 0, backgroundFetches: 0,
+  };
+  const memory = cart.saveMemory = new Uint8Array(65536);
+  const extra = ppu.tables.subarray(2048, 3072);
+  const fill = ppu.tables.subarray(3072, 4096);
+  const place = bank => wrap(bank, cart.pictures.length >> 10) << 10;
+
+  function apply() {
+    const style = my.programStyle;
+    for (let window = 0; window < 4; window++) {
+      const register = style === 3 ? window + 1 : style === 2 ? [2, 2, 3, 4][window] : style === 1 ? [2, 2, 4, 4][window] : 4;
+      const size = style === 3 || (style === 2 && window > 1) ? 1 : style === 0 ? 4 : 2;
+      const bank = (my.program[register] & 0x7F & -size) | (window & (size - 1));
+      const isMemory = register < 4 && !(my.program[register] & 0x80);
+      my.memoryAt[window] = isMemory ? (bank & 7) << 13 : -1;
+      board.showProgram(window, bank);
+    }
+
+    const size = 8 >> my.pictureStyle;
+    for (let window = 0; window < 8; window++) {
+      const within = window & (size - 1);
+      board.pictureWindow[window] = place(my.spriteSheets[window | (size - 1)] * size + within);
+      my.backgroundWindow[window] = place(my.backgroundSheets[(window | (size - 1)) & 3] * size + within);
+    }
+  }
+
+  const plainRead = board.cpuRead;
+  board.cpuRead = address => {
+    if (address >= 0x8000) {
+      const at = my.memoryAt[(address >> 13) & 3];
+      return at < 0 ? plainRead.call(board, address) : memory[at + (address & 0x1FFF)];
+    }
+    if (address >= 0x6000) return memory[((my.program[0] & 7) << 13) + (address & 0x1FFF)];
+    if (address >= 0x5C00) return my.extraStyle >= 2 ? extra[address & 0x3FF] : 0;
+    if (address === 0x5205) return (my.factors[0] * my.factors[1]) & 0xFF;
+    if (address === 0x5206) return (my.factors[0] * my.factors[1]) >> 8;
+    if (address !== 0x5204) return 0;
+
+    runPictureChip();
+    const news = (my.pending ? 0x80 : 0) | (my.inFrame && beam.y < 240 && showingAnything() ? 0x40 : 0);
+    my.pending = board.wantsInterrupt = false;
+    return news;
+  };
+
+  board.cpuWrite = (address, value) => {
+    if (address >= 0x8000) {
+      const at = my.memoryAt[(address >> 13) & 3];
+      if (at >= 0) memory[at + (address & 0x1FFF)] = value;
+      return;
+    }
+    if (address >= 0x6000) memory[((my.program[0] & 7) << 13) + (address & 0x1FFF)] = value;
+    else if (address >= 0x5C00) { if (my.extraStyle < 3) extra[address & 0x3FF] = value; }
+    else if (address === 0x5100) my.programStyle = value & 3;
+    else if (address === 0x5101) my.pictureStyle = value & 3;
+    else if (address === 0x5104) my.extraStyle = value & 3;
+    else if (address === 0x5105) board.mirroring = [0, 2, 4, 6].map(shift => (value >> shift) & 3);
+    else if (address === 0x5106) fill.fill(value, 0, 960);
+    else if (address === 0x5107) fill.fill((value & 3) * 0x55, 960);
+    else if (address >= 0x5113 && address <= 0x5117) my.program[address - 0x5113] = value;
+    else if (address >= 0x5120 && address <= 0x5127) { my.spriteSheets[address - 0x5120] = value | (my.highBits << 8); my.backgroundWrittenLast = false; }
+    else if (address >= 0x5128 && address <= 0x512B) { my.backgroundSheets[address - 0x5128] = value | (my.highBits << 8); my.backgroundWrittenLast = true; }
+    else if (address === 0x5130) my.highBits = value & 3;
+    else if (address === 0x5203) my.lineWanted = value;
+    else if (address === 0x5204) { my.armed = (value & 0x80) !== 0; board.wantsInterrupt = my.pending && my.armed; }
+    else if (address === 0x5205 || address === 0x5206) my.factors[address - 0x5205] = value;
+    apply();
+  };
+
+  board.startOfLine = y => {
+    my.backgroundFetches = 0;
+    if (y >= 240) { my.inFrame = false; return; }
+    if (!my.inFrame) { my.inFrame = true; my.linesSeen = 0; }
+    else if (++my.linesSeen === my.lineWanted) my.pending = true;
+    board.wantsInterrupt = my.pending && my.armed;
+  };
+
+  board.tableRead = address => {
+    const where = address & 0x3FF;
+    if (where < 960) { my.lastTile = where; return null; }
+    my.backgroundFetches = 2;
+    return my.extraStyle === 1 ? (extra[my.lastTile] >> 6) * 0x55 : null;
+  };
+
+  board.ppuRead = address => {
+    const isBackground = my.backgroundFetches > 0;
+    if (isBackground) my.backgroundFetches--;
+    const within = address & 0x3FF, drawing = beam.y < 240 && showingAnything();
+
+    if (isBackground && my.extraStyle === 1) {
+      const sheet = (extra[my.lastTile] & 0x3F) | (my.highBits << 6);
+      return cart.pictures[place(sheet * 4 + ((address >> 10) & 3)) + within];
+    }
+    const tallSprites = (ppu.control & 0x20) !== 0;
+    const useBackground = tallSprites && drawing ? isBackground : my.backgroundWrittenLast;
+    return cart.pictures[(useBackground ? my.backgroundWindow : board.pictureWindow)[address >> 10] + within];
+  };
+
+  board.freeze = () => my;
+  board.thaw = frozen => Object.assign(my, frozen);
+  apply();
+};
+```
 
 ## Tint and grey
 
@@ -2310,8 +2585,8 @@ Inserting a cartridge builds its board, decides which of the two consoles it wan
 ```js
 function insertCartridge(file, savedGame) {
   cartridge = readCartridge(file);
-  if (savedGame) cartridge.saveMemory.set(savedGame);
   board = makeBoard(cartridge);
+  if (savedGame && savedGame.length === cartridge.saveMemory.length) cartridge.saveMemory.set(savedGame);
   chooseRegion(regionOf(file));
   memory.fill(0);
   ppu.tables.fill(0);

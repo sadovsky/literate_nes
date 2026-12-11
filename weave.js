@@ -83,7 +83,7 @@ const live = blocks.filter(b => b.type === "code" && b.language === "js" && !b.r
 const machine = live.filter(b => !b.host).map(b => b.code).join("\n\n");
 const everything = live.map(b => b.code).join("\n\n");
 
-const exportsLine = "\n\nif (typeof module !== \"undefined\") module.exports = { insertCartridge, pressReset, runFrame, step, hold, read, write, cpu, ppu, screen, samples, memory, instructions, demoCartridge, chooseRegion, batteryMemory, getBoard: () => board };\n";
+const exportsLine = "\n\nif (typeof module !== \"undefined\") module.exports = { insertCartridge, pressReset, runFrame, step, hold, read, write, runSound, runPictureChip, beam, cpu, ppu, screen, samples, memory, instructions, demoCartridge, chooseRegion, batteryMemory, getBoard: () => board };\n";
 fs.writeFileSync(path.join(outDir, "nes.js"), "\"use strict\";\n// Tangled from " + path.basename(sourcePath) + ". Do not edit: edit the book.\n\n" + machine + exportsLine);
 
 // ---------- weave ----------
