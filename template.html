@@ -61,6 +61,11 @@ nav.contents span { font: 500 0.8rem/1.7 var(--mono); color: var(--muted); }
 .keys { display: grid; grid-template-columns: auto 1fr; gap: 0.15rem 0.7rem; margin: 0; font: 400 0.75rem/1.5 var(--mono); color: var(--muted); }
 .keys dt { color: var(--ink); } .keys dd { margin: 0; }
 .keys-lead { font: 400 0.75rem/1.4 var(--mono); color: var(--muted); margin: 0; }
+#inside { font: 400 0.75rem/1.4 var(--mono); color: var(--muted); }
+#inside summary { cursor: pointer; color: var(--ink); font: 600 0.85rem/1.1 var(--display); letter-spacing: 0.14em; text-transform: uppercase; }
+#inside canvas { display: block; width: 100%; height: auto; image-rendering: pixelated; background: #000; border-radius: 3px; margin-top: 0.6rem; }
+#inside pre { padding: 0.6rem 0 0.4rem; font-size: 0.72rem; color: var(--ink); overflow-x: auto; }
+#inside button { font: 500 0.78rem/1 var(--mono); color: var(--ink); background: var(--paper); border: 1px solid var(--ink); border-radius: 4px; padding: 0.5rem 0.6rem; cursor: pointer; }
 
 @media (min-width: 70rem) {
   .page { grid-template-columns: minmax(0, 52rem) 19rem; }
@@ -134,13 +139,27 @@ figcaption { font-size: 0.92rem; font-style: italic; color: var(--muted); margin
       <button type="button" id="pause">Pause</button>
       <button type="button" id="sound">Sound on</button>
       <button type="button" id="hertz" title="Switch between the American and European console">60 Hz</button>
+      <button type="button" id="rewind" title="Hold to run time backwards">Rewind</button>
+      <button type="button" id="keep" title="Remember this moment">Keep</button>
+      <button type="button" id="return" title="Go back to the kept moment">Return</button>
+      <button type="button" id="gunSwitch" title="Plug a light gun into the second port: aim with the mouse">Light gun</button>
     </div>
     <p class="keys-lead">Click the screen first. A .nes file can also be dropped on it.</p>
     <dl class="keys">
       <dt>Arrows</dt><dd>direction pad</dd>
       <dt>X · Z</dt><dd>A · B</dd>
       <dt>Enter · Shift</dt><dd>Start · Select</dd>
+      <dt>Backspace</dt><dd>hold to rewind</dd>
+      <dt>W A S D · G · F</dt><dd>second player: pad · A · B</dd>
+      <dt>T · R</dt><dd>second player: Start · Select</dd>
     </dl>
+    <details id="inside">
+      <summary>Looking inside</summary>
+      <canvas id="sheets" width="256" height="144" aria-label="The two sheets of tiles and the palette"></canvas>
+      <canvas id="tables" width="256" height="240" aria-label="The four tile tables at half size, with the camera outlined"></canvas>
+      <pre id="listing" aria-label="The processor's registers and its next eight instructions"></pre>
+      <button type="button" id="oneStep">Step one instruction</button>
+    </details>
   </aside>
 
   <main class="book">

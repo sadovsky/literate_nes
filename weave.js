@@ -61,7 +61,7 @@ for (const block of blocks) {
     if (block.label) labels[block.label] = block.number;
   }
   if (block.type === "heading" && block.level === 2) {
-    const unnumbered = /^(How to read|Appendix|Colophon|What this book leaves out)/.test(block.text);
+    const unnumbered = /^(How to read|Appendix|How we know|Colophon|What this book leaves out)/.test(block.text);
     block.chapter = unnumbered ? null : ++chapterNumber;
     block.id = "ch-" + block.text.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
     chapters.push(block);

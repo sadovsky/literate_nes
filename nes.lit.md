@@ -1633,7 +1633,11 @@ This is the function `step` asks in §#step before every instruction.
 
 One piece of the real chip is left out here. On a console, the height of the fifth voice changes how loud the triangle and noise voices are, because all three share one output and it is not a straight line. Some games lean on this and hold the height high to turn the drums down. Our mixer in the last chapter adds the voices in a straight line, so that effect is missing.
 
-### TODO the bend
+### The output is not a straight line
+
+`mix` in §#mix added the voices up, each with a fixed weight. The real chip does not add. The two pulse voices share one output pin, and the triangle, the noise and the fifth voice share another. Each pin is a handful of resistors of different sizes all pulling on one wire, and the harder the wire is already being pulled, the less one more voice moves it. Loudness on this chip is a curve.
+
+The two formulas below describe the two curves. They come from measurements of real consoles by Shay Green, and have been used by emulators ever since.
 
 ```js replaces #mix
 function mix() {
@@ -1651,6 +1655,9 @@ function mix() {
 }
 ```
 
+The curve for the pulse voices is gentle and hard to hear. The other one is not, because the fifth voice's height goes all the way to 127 and sits on the same wire as the triangle and the noise. A game that parks the height near the top makes its own bass and drums quieter, and a game that plays a loud sample squeezes them for as long as the sample lasts. Composers knew, and some set the height on purpose to balance a tune.
+
+The last term is a cartridge's own sound, for the few cartridges that make any. It joins further down the wire and is simply added. "Sound on the cartridge" builds two.
 
 ## Bigger cartridges
 
@@ -1955,7 +1962,13 @@ One part of the real board is missing. It ignores a rise that comes too soon aft
 
 ## The last cycle of an instruction
 
-TODO prose
+"One step" said that before each instruction the processor checks whether anyone wants its attention. That was the simple version. It is wrong by one cycle, and a surprising amount hangs on that cycle.
+
+The real chip does not look up between instructions. It looks up *during* each one, as the instruction's last cycle begins, and what it sees at that moment decides what will happen once the instruction is finished. An interrupt that is asked for during the last cycle has missed its chance. One whole further instruction runs before the processor notices.
+
+One cycle sounds too small to matter. It matters because the things that ask for interrupts are timed to the cycle as well. A game that splits the screen with board 4's counter needs its interrupt routine to start at the same place on the line every frame, and it counted on the processor's habits to get there. And three instructions change the `interruptsOff` flag in their last cycle, after the look has happened. For those the difference is not one cycle but one instruction, and programs were written knowing it.
+
+### Looking up
 
 ```js
 function lookUp() {
@@ -1964,6 +1977,14 @@ function lookUp() {
   cpu.willInterrupt = cpu.nmiWaiting || ((board.wantsInterrupt || soundWantsInterrupt()) && !cpu.interruptsOff);
 }
 ```
+
+`lookUp` is called as the last cycle of an instruction begins. Before it decides anything it brings the other two chips forward, because whether they are asking depends on what they have done by now. This is the idea from "Counting dots" once more. Nobody can tell when a chip does its work, as long as it has caught up by the time somebody looks. Here the somebody is the processor's pair of interrupt wires.
+
+The chips are not brought quite level. News takes a moment to cross from one chip to another, so the picture chip is brought to where it stood two dots ago and the sound chip to where it stood one cycle ago. Those two numbers were not read off a diagram. They were found by running test cartridges that time an interrupt to the dot, and they are the values at which all of those cartridges pass.
+
+The answer is left in `cpu.willInterrupt`. A waiting NMI always counts. An IRQ counts only if the flag allows it, and the flag is taken as it stands now, one cycle before the instruction ends.
+
+### One step, again
 
 ```js replaces #step
 function step() {
@@ -2017,6 +2038,18 @@ function step() {
 }
 ```
 
+Set this beside §#step and the shape is the same. The clock still moves in two parts, up to the last cycle and then through it. What is new is the call in the gap. And the check at the top has shrunk to a single test, of the note the instruction before left behind.
+
+Now the three instructions. `CLI`, `SEI` and `PLP` change the flag when they run, which is after the look. So `CLI` opens the door one instruction late: whatever follows it always runs before a waiting interrupt is taken. And `SEI` closes the door one instruction late: an interrupt can still arrive directly after it, and the interrupt routine finds, on the pile, flags that say interrupts were off.
+
+`RTI` is the exception to the exception. It pulls the flags off the pile early in its six cycles, well before the last, so the flags it restores do count. That is why `RTI` in "Going somewhere else" ends with a `lookUp` of its own: it looks again, with the flags it has just restored.
+
+Branches are odd in another way. A branch looks up as its second cycle begins, and if it is taken and lands on the same page, it never looks again, though it has a third cycle still to run. An interrupt that arrives during that cycle waits for the instruction after. A branch that crosses a page takes a fourth cycle and does look again before it.
+
+`BRK` does not look at all. It is an interrupt itself, and nobody looks up in the middle of one.
+
+### Which interrupt?
+
 ```js replaces #interrupt
 function interrupt(vector, becauseOfBreak) {
   push(cpu.pc >> 8);
@@ -2029,6 +2062,16 @@ function interrupt(vector, becauseOfBreak) {
   cpu.willInterrupt = false;
 }
 ```
+
+The processor decides *that* it will be interrupted before it decides *by whom*. `lookUp` only said yes or no. The choice of address is made inside the seven cycles of the interrupt itself, after the return address has been pushed. `step` calls this function with six of the seven cycles spent, and the choice was made two cycles before that, which is what the odd-looking sum on the third line says.
+
+So the caller passes the address to use if nothing better turns up, and an NMI that has arrived in the meantime takes its place. An NMI can steal an interrupt that was started for an IRQ, which does no harm, since the IRQ is still waiting when the NMI routine returns. It can also steal a `BRK`, and that does harm. The flags go onto the pile marked *because of a break*, the NMI routine runs, and the break routine never does. A program that uses `BRK` on purpose has to check for this at the top of its NMI routine. Few did.
+
+The last line clears the note. Since nobody looks up during an interrupt, the first instruction of an interrupt routine always runs, even with a second interrupt already waiting behind the first.
+
+### Racing the vertical blank
+
+Now the picture chip's side of the same subject. "Counting dots" ended by admitting that two things landing on one dot were settled in whatever order the code happened to put them. The case that matters is a program reading `$2002` at the instant the vertical blank begins. Reading clears the flag. The chip is trying to set it. Somebody has to win.
 
 ```js
 let blankIsQuiet = false;
@@ -2052,9 +2095,41 @@ function settleRace() {
 }
 ```
 
+`beginBlank` is what §#dot calls on dot 1 of line 241, and `settleRace` is what `readPictureChip` calls before it hands over the status byte. `beam.dot` is the next dot to be drawn, so "the flag rises on the very next dot" is `beam.dot === 1`.
+
+If the read comes one dot before the flag rises, it sees the flag down, which is true. But the chip's attempt to raise it collides with the read's attempt to clear it, and the read wins. The flag does not rise at all. That frame's vertical blank goes by unannounced: no flag, and no NMI.
+
+If the read comes on the dot the flag rises, or the dot after, it sees the flag up and clears it. The NMI is called off, because the wire that carries it was up for too short a time for the processor to see.
+
+This is a real fault in the console and it has a real cost. A game that waits for the vertical blank by reading `$2002` round and round a loop will, every so often, miss one completely and stand still for a frame. It is the reason programmers were told to wait for the NMI instead.
+
+The same too-brief wire explains the two tests in `writePictureChip`. Switching the NMI off within two dots of the blank beginning calls it off. Switching it on just as the flag is about to fall does not send one.
+
+### The missing dot
+
+`beginBlank` also flips `frameIsOdd`, and one line of §#dot uses it. On an American console with the picture switched on, every other frame is one dot short. The last line before the picture loses a dot.
+
+The reason is in the television signal. Colour is carried as a fine ripple, and the ripple shows up as a crawling pattern of dots along any sharp edge. With every frame the same length the pattern would creep steadily across the edge. Dropping one dot from alternate frames makes it flip back and forth instead, which the eye smooths over. European consoles do not do this, and `skipsADot` says which kind we are.
+
+So "Sixty times a second" was a third of a cycle out, half the time. A frame with the picture off is 89,342 dots. Frames with the picture on are 89,342 and 89,341 by turns.
+
 ## How the chip finds eight sprites
 
-TODO prose
+"Why sprite zero matters" drew the sprites for a line by walking the list of 64 and keeping the first eight that the line passes through. The picture that makes is right. The timing is not, and neither is one flag, because the chip does this job at a different moment and in a stranger way.
+
+The chip cannot search 64 sprites in the instant before a line begins. So it searches during the line *before*, while that line's pixels are going out to the television, and copies what it finds into a second, shorter list with room for eight. The next line draws from the short list.
+
+Two facts already in the book come from this. A sprite's Y position is stored minus one because the sprite is found on line Y and drawn on line Y + 1. And no sprite can ever appear on the top line of the picture, because no line comes before it to do the searching.
+
+The search has a timetable. It starts on dot 65. Looking at one sprite's Y position takes two dots. If the sprite is on the line, copying its other three bytes takes six more.
+
+### The ninth sprite, and a mistake
+
+Once the short list is full the chip keeps looking. It is no longer collecting. It only wants to know whether there is a ninth sprite on the line, so it can raise the *too many sprites* bit in the status byte.
+
+Here the chip's designers made a mistake. While it fills the short list, the chip steps from one sprite to the next and always looks at the same byte of each, the Y position. After the eighth, it steps the sprite number and the byte number *together*. It tests the Y position of one sprite, then the tile number of the next, then the traits of the one after, then the X position of the one after that, and treats every one of them as a Y position.
+
+So the flag is unreliable in both directions. It can stay down with nine sprites on the line. It can go up with eight, because some sprite's tile number happened to look like a Y position that fits. Few games ever trusted the flag, and this is why.
 
 ```js replaces #sprites
 const taken = new Uint8Array(256);
@@ -2116,6 +2191,14 @@ function drawSprites(y) {
   }
 }
 ```
+
+`searchSprites` is called from §#dot on dot 65 of every line. It does the whole search at once, but it keeps count, in `dot`, of how far along the line the chip would have got. The first loop fills the short list. The second is the mistake, with `byte` stepping alongside `n`. If the second loop finds what it takes for a ninth sprite, `overflowAt` records the dot on which the chip would have found it, and the line below the call in §#dot raises the flag when the beam gets there. That is the same trick as `zeroHitAt`: work it out early, deliver it on time.
+
+The short list holds copies. A game that rewrites the sprite list after the search has gone by gets the old sprites for one more line, as it would on a console.
+
+`drawSprites` is the drawing from before with the searching taken out. The one new care is sprite zero. Slot 0 of the short list is sprite zero only if sprite zero was found, which is what `zeroIsListed` remembers.
+
+With the picture switched off there is no search, so there are no sprites on the following line and the flag cannot rise.
 
 ## Six more boards
 
@@ -2226,7 +2309,21 @@ The program side is ordinary, with one oddity: only the first 8K window moves. T
 
 ## Sound on the cartridge
 
-TODO prose
+The Japanese console, the Famicom, has something the American one lacks. Two of the pins in its cartridge slot carry sound. The console's own five voices go out to the cartridge on one pin and come back on the other, and what comes back is what goes to the television. An ordinary cartridge joins the two pins with a piece of wire. A cartridge with a sound chip of its own mixes its voices in on the way through.
+
+A few dozen Japanese games did this. When they were released in America the extra voices had to go, because the American console sends those pins to a connector on its underside that nothing was ever sold for. That is why the Japanese version of Castlevania III has a richer soundtrack than the American one, and why the two versions are on different boards.
+
+A board with a voice of its own needs two things the boards so far did not. It has to keep time, since its oscillators run whether or not the processor is talking to it. And it has to be heard. Those are the two questions `everyCycle` and `voice` have been asking, with no answer, since §#board: `runSound` calls the first on every processor cycle, and `mix` adds the second to the output.
+
+### Boards 24 and 26: three more voices
+
+Konami's chip is the best known of them. It is in Akumajō Densetsu, which is the Japanese Castlevania III, and in two other games. It adds two pulse voices and a sawtooth.
+
+The pulse voices are better than the console's own. The console's have four shapes. These have eight: the wave is on for anywhere from one sixteenth to eight sixteenths of each cycle. They have no fades or sweeps, so the game sets the volume by hand whenever it wants it to change.
+
+The sawtooth is the voice people remember. It has a small adder. Six times in each cycle of the wave it adds the same number to a running total, and then it clears the total and starts over. The output climbs a staircase of six steps and drops off the end, which sounds bright and buzzy, like a bowed string. Castlevania's bass lines are this voice.
+
+This board is one long function, so it is shown in two pieces that run together. The first is the mailboxes.
 
 ```js
 function konami(wiresCrossed) {
@@ -2268,7 +2365,15 @@ function konami(wiresCrossed) {
         }
       }
     };
+```
 
+The banks are plain: 16K of program at `$8000`, 8K at `$C000`, the last 8K fixed, and eight picture windows with a register each. The three rows from `$9000` are the three voices, three mailboxes apiece: loudness and shape, then the two halves of a twelve-bit period. For the sawtooth the first mailbox holds the number its adder adds.
+
+Row `$F000` is a timer. Board 4 counted lines by spying on the picture chip. This board does not look at the picture chip at all. It counts processor cycles, and to count in lines it takes 341 away from a running total three at a time, which is as good as counting dots without seeing any. It is never exactly right and never far wrong, and unlike board 4 it keeps counting through the vertical blank.
+
+The second piece is the clockwork.
+
+```js
     board.everyCycle = () => {
       my.voices.forEach((voice, n) => {
         if (--voice.timer >= 0) return;
@@ -2305,7 +2410,19 @@ boards[24] = konami(false);
 boards[26] = konami(true);
 ```
 
-TODO
+Each voice has a timer that reloads from its period, as the console's voices do, but these tick on every processor cycle. A pulse steps round sixteen positions and is on for the first few. The sawtooth steps round fourteen and adds on every second one.
+
+The number in `voice` is the loudness of one step of a console pulse voice, from the first version of `mix`. Using it here says that a cartridge pulse at full volume is as loud as a console pulse at full volume. That is roughly right, and no better than roughly: the true balance depended on which model of console the cartridge was plugged into.
+
+The two lines at the end, `freeze` and `thaw`, are for "Stopping time". Everything the board needs to remember is kept in the one object called `my`, so that those two lines can be that short.
+
+Why two board numbers? Konami made the chip once and wired it into cartridges two ways. On board 26 the two lowest address wires are swapped, so every mailbox whose address ends in 1 answers at the address ending in 2, and the other way about. Nobody knows of a reason.
+
+### Board 69: a home computer's sound chip
+
+Sunsoft went a different way and copied an existing chip: the one that made the music in a dozen home computers of the 1980s, from the MSX to the Atari ST. It plays three square waves. The real chip can also make noise and shape a note's loudness with an envelope. We leave both out, so a tune on this board plays its three tones and nothing else.
+
+Exactly one game ever used the sound: Gimmick!, released in Japan in 1992. The same board without the sound part is in several American releases, so it earns its place either way.
 
 ```js
 const sunsoftLevels = [0, ...Array.from({ length: 15 }, (_, step) => 0.1 * 1.4125 ** (step - 14))];
@@ -2366,15 +2483,25 @@ boards[69] = function (board, cart) {
 };
 ```
 
+The board is spoken to in pairs of writes, twice over. For the banks, a write to `$8000` chooses one of sixteen settings and a write to `$A000` gives it a value. For the sound, `$C000` chooses and `$E000` gives. That second pair is the home-computer chip's own way of being addressed, passed straight through.
+
+Three things here are new. This board can show a piece of the *program* at `$6000`, where every other board has save memory, so it needs a `cpuRead` of its own. It asks for the cartridge as well as the board, to reach the program bytes. Its timer is the plainest in the book: a sixteen-bit number that goes down by one every processor cycle and asks for an interrupt when it passes zero. A game can ask to be interrupted any number of cycles from now, up to 65,535.
+
+And its loudness is not a straight line, on purpose. Each step of volume is three decibels above the one below, which means about 1.41 times the height. Ears judge loudness by ratios, so sixteen steps spaced like this sound evenly spaced. The console's own voices climb in equal heights, and their quiet end is coarse because of it.
+
 ## The biggest board
 
-TODO prose
+Nintendo's last and largest board for this console has more circuitry on it than the console does. It is board 5. It was expensive, and only about fifteen games shipped on it: the American Castlevania III, and a shelf of slow, text-heavy strategy games from Koei that needed Japanese characters and saved games.
+
+It does everything the boards before it did, in a more general way, and then four things none of them can. This chapter builds most of it. It leaves out the board's three extra sound voices and its way of splitting the screen down the middle, and says so again at the end.
+
+The board is one function, shown in seven pieces that run together. First, what it remembers.
 
 ```js
 boards[5] = function (board, cart) {
   const my = {
     programStyle: 3, pictureStyle: 0, extraStyle: 0,
-    program: [0, 0, 0, 0, 0xFF],                       // what was written to $5113 … $5117
+    program: [0, 0, 0, 0, 0xFF],                       // what was last written to $5113 … $5117
     memoryAt: [-1, -1, -1, -1],                        // for each program window: where in the board's memory, or −1 for ROM
     spriteSheets: [0, 0, 0, 0, 0, 0, 0, 0], backgroundSheets: [0, 0, 0, 0], highBits: 0,
     backgroundWindow: [0, 0, 0, 0, 0, 0, 0, 0], backgroundWrittenLast: false,
@@ -2386,8 +2513,16 @@ boards[5] = function (board, cart) {
   const extra = ppu.tables.subarray(2048, 3072);
   const fill = ppu.tables.subarray(3072, 4096);
   const place = bank => wrap(bank, cart.pictures.length >> 10) << 10;
+```
 
-  function apply() {
+Three memories are set up in the last lines. The board can carry 64K of memory where other boards carry 8K, so it replaces the cartridge's save memory with a bigger one. It also has 1K of *extra* memory with several uses, and a pretend table that is all one tile. For those two we borrow space that is already there. The picture chip's `tables` array has room for four tables and the console fills only two, so the board's extra memory is the third and the filled table is the fourth.
+
+### Program and memory, four ways
+
+Earlier boards fixed the size of their program windows. This one lets the game choose: one window of 32K, two of 16K, a 16K and two 8K, or four 8K. And each register has a top bit that says whether the window shows the program or the board's memory. A game can have ordinary writable memory at `$8000`, which nothing else in this book can do.
+
+```js
+  function showProgramWindows() {
     const style = my.programStyle;
     for (let window = 0; window < 4; window++) {
       const register = style === 3 ? window + 1 : style === 2 ? [2, 2, 3, 4][window] : style === 1 ? [2, 2, 4, 4][window] : 4;
@@ -2397,7 +2532,17 @@ boards[5] = function (board, cart) {
       my.memoryAt[window] = isMemory ? (bank & 7) << 13 : -1;
       board.showProgram(window, bank);
     }
+  }
+```
 
+For each of our four 8K windows the loop works out three things: which register governs it in this style, how many windows that register spans, and so which bank lands here. A register that spans two or four windows has its low bits ignored and replaced by the window's place within the span. The last register always shows the program, never memory, so that the reset address can be found when the power comes on.
+
+### Two sets of pictures
+
+The board has twelve picture registers in two sets. Eight are for sprites and four are for the background. With sprites of the ordinary height the two sets are rivals, and whichever was written to last is used for everything. With tall sprites the board uses both at once: sprite fetches go through the first set and background fetches through the second. Sprites and background can then each have a full, separate choice of tiles, where every other board makes them share 512.
+
+```js
+  function showPictureWindows() {
     const size = 8 >> my.pictureStyle;
     for (let window = 0; window < 8; window++) {
       const within = window & (size - 1);
@@ -2405,7 +2550,80 @@ boards[5] = function (board, cart) {
       my.backgroundWindow[window] = place(my.backgroundSheets[(window | (size - 1)) & 3] * size + within);
     }
   }
+```
 
+As with the program, the game chooses a size: registers that each move 8K, 4K, 2K or 1K. `size` is that choice counted in 1K windows. The board's ordinary `pictureWindow` holds the sprite set, and a second array of our own holds the background set.
+
+How does a cartridge know whether the picture chip is fetching for a sprite or for the background? The same address wires carry both. The real board counts. The chip's fetches come in a fixed rhythm along each line, and the board keeps its place in that rhythm. Ours does a smaller version of the same counting, in the next piece.
+
+### Tables the board owns
+
+Each of the four table positions can be pointed, separately, at either of the console's two tables, at the board's extra memory, or at the filled table. `tableOffset` has had a last case waiting for this since "How pictures are stored": when the wiring is a list of four numbers and not a word, each position shows the table with that number.
+
+The filled table is a cheap way to cover the screen. One register holds a tile and another a palette, and the whole table reads as that. A game can wipe to a plain colour, or show a border pattern, with two writes.
+
+```js
+  board.tableRead = address => {
+    const where = address & 0x3FF;
+    if (where < 960) { my.lastTile = where; return null; }
+    my.backgroundFetches = 2;
+    return my.extraStyle === 1 ? (extra[my.lastTile] >> 6) * 0x55 : null;
+  };
+```
+
+`tableRead` is the question `pictureRead` has been asking boards since §#board, *do you want to answer this one yourself?*, and this is the first board that sometimes does. Mostly it answers `null`, meaning no, and only takes notes. When the chip reads a tile number, the board notes which of the 960 places in the table it came from. When the chip reads a colour byte, the board knows the next two tile fetches belong to the background. That is the counting promised above.
+
+The last line is the board's best trick.
+
+### A palette for every tile
+
+"How a scanline is drawn" explained why colour on this console changes in squares of sixteen pixels: the tables have only two bits of palette for every four tiles. In its second style, the extra memory is a table of its own that lies exactly over the visible one. Each of its 960 bytes belongs to one tile. The top two bits are that tile's palette. The other six choose which 4K sheet, out of 64, the tile's picture is taken from.
+
+So every tile gets its own palette, and the squares shrink from sixteen pixels to eight. And a background can draw on 16,384 different tiles at once where it used to have 256. Koei used this to put Japanese text and painted portraits on the same screen.
+
+When the chip asks for the colour byte, the board answers with the palette from the extra memory, copied into all four quarters of the byte so that it does not matter which quarter the chip picks. Then the tile fetch that follows is steered to the sheet the same byte names:
+
+```js
+  board.ppuRead = address => {
+    const isBackground = my.backgroundFetches > 0;
+    if (isBackground) my.backgroundFetches--;
+    const within = address & 0x3FF, drawing = beam.y < 240 && showingAnything();
+
+    if (isBackground && my.extraStyle === 1) {
+      const sheet = (extra[my.lastTile] & 0x3F) | (my.highBits << 6);
+      return cart.pictures[place(sheet * 4 + ((address >> 10) & 3)) + within];
+    }
+    const tallSprites = (ppu.control & 0x20) !== 0;
+    const useBackground = tallSprites && drawing ? isBackground : my.backgroundWrittenLast;
+    return cart.pictures[(useBackground ? my.backgroundWindow : board.pictureWindow)[address >> 10] + within];
+  };
+```
+
+The first half is the per-tile sheet. The second half is the choice between the two sets from the section before.
+
+### Counting lines by watching
+
+Board 4 counted lines through one address wire, and a game had to arrange its tile sheets to suit. This board watches the whole pattern of the chip's fetches. At the end of every line the chip reads the same table address three times running, which it does at no other time, and the board takes that as the start of a line. It works however the sheets are arranged.
+
+We do not model the three reads. §#dot calls `startOfLine` on dot 4 of every line it draws, which is when the real board would have finished noticing.
+
+```js
+  board.startOfLine = y => {
+    my.backgroundFetches = 0;
+    if (y >= 240) { my.inFrame = false; return; }
+    if (!my.inFrame) { my.inFrame = true; my.linesSeen = 0; }
+    else if (++my.linesSeen === my.lineWanted) my.pending = true;
+    board.wantsInterrupt = my.pending && my.armed;
+  };
+```
+
+The game names a line, and the interrupt arrives at the start of that line: no counting down, no reloading, and the counter starts itself afresh at the top of each picture.
+
+### The mailboxes
+
+Last, the registers. They live from `$5000` to `$5FFF`, below the save memory, where no board so far has had anything. A plain board passes writes above `$8000` to `command` and ignores the rest, so this board replaces `cpuRead` and `cpuWrite` outright.
+
+```js
   const plainRead = board.cpuRead;
   board.cpuRead = address => {
     if (address >= 0x8000) {
@@ -2445,43 +2663,30 @@ boards[5] = function (board, cart) {
     else if (address === 0x5203) my.lineWanted = value;
     else if (address === 0x5204) { my.armed = (value & 0x80) !== 0; board.wantsInterrupt = my.pending && my.armed; }
     else if (address === 0x5205 || address === 0x5206) my.factors[address - 0x5205] = value;
-    apply();
-  };
-
-  board.startOfLine = y => {
-    my.backgroundFetches = 0;
-    if (y >= 240) { my.inFrame = false; return; }
-    if (!my.inFrame) { my.inFrame = true; my.linesSeen = 0; }
-    else if (++my.linesSeen === my.lineWanted) my.pending = true;
-    board.wantsInterrupt = my.pending && my.armed;
-  };
-
-  board.tableRead = address => {
-    const where = address & 0x3FF;
-    if (where < 960) { my.lastTile = where; return null; }
-    my.backgroundFetches = 2;
-    return my.extraStyle === 1 ? (extra[my.lastTile] >> 6) * 0x55 : null;
-  };
-
-  board.ppuRead = address => {
-    const isBackground = my.backgroundFetches > 0;
-    if (isBackground) my.backgroundFetches--;
-    const within = address & 0x3FF, drawing = beam.y < 240 && showingAnything();
-
-    if (isBackground && my.extraStyle === 1) {
-      const sheet = (extra[my.lastTile] & 0x3F) | (my.highBits << 6);
-      return cart.pictures[place(sheet * 4 + ((address >> 10) & 3)) + within];
-    }
-    const tallSprites = (ppu.control & 0x20) !== 0;
-    const useBackground = tallSprites && drawing ? isBackground : my.backgroundWrittenLast;
-    return cart.pictures[(useBackground ? my.backgroundWindow : board.pictureWindow)[address >> 10] + within];
+    showProgramWindows();
+    showPictureWindows();
   };
 
   board.freeze = () => my;
   board.thaw = frozen => Object.assign(my, frozen);
-  apply();
+  showProgramWindows();
+  showPictureWindows();
 };
 ```
+
+Most of this is a list. Three entries are worth a sentence.
+
+`$5204` is the line counter's news: one bit for *an interrupt is waiting* and one for *a picture is being drawn right now*. Reading it clears the first. Before answering, the board brings the picture chip up to the present, for the reason every mailbox in "Counting dots" does.
+
+`$5205` and `$5206` are a multiplier. Write two bytes and read back their sixteen-bit product. The 6502 cannot multiply, and doing it with shifts and adds costs a hundred cycles or more, so for a strategy game full of arithmetic this was worth a corner of the chip.
+
+The extra memory at `$5C00` has four styles, and they decide who may touch it. In the first two it belongs to the picture: the processor can write it and cannot read it back. In the third it is ordinary memory, readable and writable. In the fourth it can only be read.
+
+### What is missing, and a warning
+
+Two parts of the real board are not here. It has two more pulse voices and a channel for raw samples, heard only on a Japanese console, like the voices in the last chapter. And it can split the screen down a vertical line, with the left side scrolling separately, which exactly one game used.
+
+The warning is about evidence. The banks, the tables, the multiplier, the line counter and the per-tile palettes are each checked by a test in "How we know it works", against cartridges those tests build for themselves, and the board runs the three small programs the community has written to exercise it. No test here has run a real game on this board.
 
 ## Tint and grey
 
@@ -2524,7 +2729,17 @@ European consoles wire the red and green switches the other way round. "Fifty he
 
 ## Where the colours come from
 
-TODO prose
+"How a scanline is drawn" gave the television's 64 colours as a table of numbers and did not say where the numbers came from. "Tint and grey" then dimmed them by a rule of thumb. Both can be worked out, and this chapter does it, because the way this console makes colour is unlike any machine since.
+
+The picture chip does not know what red is. It has no red, green and blue outputs. It has one pin, and on that pin it makes the signal an American television of 1983 expected to find coming down an aerial. Colour in that signal is a matter of *timing*.
+
+### One wire, three numbers
+
+A black-and-white signal is a voltage that goes up for bright and down for dark. Colour was added to it later, in a way that old sets could ignore. A fast ripple is laid on top of the brightness, 3.58 million waves a second. How tall the ripple is says how strong the colour is. *When* its peaks arrive, measured against a short burst of plain ripple sent at the start of every line, says which colour.
+
+The picture chip makes its ripple the cheapest way there is. Its master clock ticks twelve times in one wave of the ripple. So it has twelve square waves on hand, each up for six ticks and down for six, each starting one tick later than the last. A colour number's low four bits choose one of them. That gives twelve hues, numbered 1 to 12. Hue 0 leaves the output high all the time, which is no ripple at all, so it makes greys and white. Hue 13 leaves it low, for darker greys. Hues 14 and 15 are black.
+
+The top two bits of the colour number choose a pair of voltages for the wave to swing between. That is the whole palette: four rows of brightness, twelve hues across, and a few greys.
 
 ```js replaces #television
 const lowVolts = [0.350, 0.518, 0.962, 1.550];
@@ -2557,6 +2772,20 @@ function colourFromSignal(number, tint) {
 }
 ```
 
+`lowVolts` and `highVolts` are the four pairs, measured on the chip's pin. `waveIsUp` says whether the square wave for a hue is up on a given tick.
+
+`colourFromSignal` plays the television. It walks the twelve ticks of one wave and does to them what the set's circuits do. The average of the twelve voltages is the brightness. Multiplying by a cosine and a sine in step with the ripple, and averaging, gives two more numbers that say how much ripple there is and when it peaks. Television engineers call the pair I and Q. We call them `orange` and `purple`, because more of the first pushes a colour towards orange and away from blue, and more of the second pushes it towards purple and away from green. The last three lines are the standard recipe for turning those three numbers into red, green and blue.
+
+The 1.6 is the *colour* knob on the front of the set. Turned down to zero it gives a black-and-white picture. We have set it where the result agrees with the table this block replaces. The two never differ by more than 6 parts in 255, which is why the picture has not visibly changed.
+
+Square waves are also why the palette looks as it does: strong, slightly sour colours, no true red, two columns of blue. Nobody chose them. They are what twelve evenly spaced delays come out as.
+
+### The tints, done properly
+
+The three tint bits from "Tint and grey" work on the signal too. Each one pulls the voltage down by about a quarter during six of the twelve ticks, the six where one particular hue would be up. A wave that is lower for half its length is dimmer on average. It has also had a ripple added to it, timed opposite to the hue that was pulled down. So the picture gets darker and leans towards the colour that was left alone. With all three bits set, every tick is pulled down and the lean cancels: the picture is only darker.
+
+The middle of `colourFromSignal` is that rule, and the next block uses it to work out all eight tinted palettes once, when the page loads.
+
 ```js replaces #tints
 const tints = [];
 for (let tint = 0; tint < 8; tint++)
@@ -2567,6 +2796,10 @@ function colourOf(slot) {
   return tints[ppu.mask >> 5][ppu.palette[slot] & keep];
 }
 ```
+
+Nothing else changes. `colourOf` looks up the same slot in a different table.
+
+There is one more consequence of this scheme that we do not draw. Because colour is timing, and each pixel lasts only two thirds of a wave, a real set cannot tell exactly where one colour stops and the next starts. Sharp edges pick up fringes, and fine patterns of two colours melt into a third. Some games drew with that in mind. Ours shows every pixel as a clean square of the colour it would have had if it were a mile wide.
 
 ## Fifty hertz
 
@@ -2646,28 +2879,6 @@ A game written for sixty frames a second and run at fifty is slow: everything th
 
 The difference that breaks games outright is the vertical blank. Seventy lines against twenty is three and a half times as long with the beam off, which is three and a half times as much work a game can do on the picture each frame. A game written in Europe that uses all of that time will run out of it on an American console and scribble on the screen. Some of the games with a reputation for being glitchy in emulators are only being run on the wrong console.
 
-## The light gun and a second player
-
-TODO prose
-
-```js
-const gun = { pluggedIn: false, x: 0, y: 0, trigger: false };
-
-function gunSeesLight() {
-  runPictureChip();
-  const linesSince = beam.y - gun.y;
-  const beamHasPassed = linesSince > 0 || (linesSince === 0 && beam.dot > gun.x);
-  if (!beamHasPassed || linesSince > 20) return false;
-  const colour = screen[gun.y * 256 + gun.x];
-  return (colour & 0xFF) + ((colour >> 8) & 0xFF) + ((colour >> 16) & 0xFF) > 600;
-}
-
-function readGun() {
-  if (!gun.pluggedIn) return 0;
-  return (gunSeesLight() ? 0 : 0x08) | (gun.trigger ? 0x10 : 0);
-}
-```
-
 ## Turning it on
 
 Inserting a cartridge builds its board, decides which of the two consoles it wants, clears the console's memory, and wakes the processor. If the cartridge has a battery and a saved game is handed in with it, the save goes back into its memory first; the chapter after this one says where saves are kept. From then on, calling `runFrame` sixty times a second is the whole job.
@@ -2731,12 +2942,18 @@ function tick(now) {
 
   timeOwed += elapsed;
   while (timeOwed >= frameMs()) {
-    runFrame();
+    if (rewinding) stepBack();
+    else { readGamepads(); runFrame(); keepMoment(); }
     playSamples();
     timeOwed -= frameMs();
   }
+  paint();
+}
+
+function paint() {
   pixels.set(screen);
   context.putImageData(image, 0, 0);
+  showInside();
 }
 requestAnimationFrame(tick);
 ```
@@ -2789,16 +3006,18 @@ const keys = {
   ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
   KeyX: "a", KeyZ: "b", Enter: "start", ShiftLeft: "select", ShiftRight: "select",
 };
+const secondKeys = { KeyW: "up", KeyS: "down", KeyA: "left", KeyD: "right", KeyG: "a", KeyF: "b", KeyT: "start", KeyR: "select" };
 
 function onKey(event, isDown) {
-  const button = keys[event.code];
+  const player = keys[event.code] ? 0 : 1;
+  const button = keys[event.code] || secondKeys[event.code];
   if (!button) return;
-  hold(button, isDown);
+  hold(button, isDown, player);
   event.preventDefault();
 }
 canvas.addEventListener("keydown", event => onKey(event, true));
 canvas.addEventListener("keyup", event => onKey(event, false));
-canvas.addEventListener("blur", () => { controllers[0].held = 0; });
+canvas.addEventListener("blur", () => { controllers[0].held = controllers[1].held = 0; });
 ```
 
 ### Cartridges
@@ -2814,6 +3033,7 @@ async function loadFile(file) {
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
     insertCartridge(bytes, recallSave(bytes));
+    forgetMoments();
     if (/\((E|Europe|PAL|Australia)\b/i.test(file.name)) chooseRegion("europe");
     note.textContent = "Playing " + file.name;
     showRegion();
@@ -2901,9 +3121,94 @@ A real cartridge saves at the instant the game writes, because the write *is* th
 
 `loadFile` in the last chapter calls `recallSave` before it inserts a cartridge. The save never leaves your browser, and nothing but this page can read it.
 
+## The light gun and a second player
+
+The second controller port has been half-built since "The controller". `readController` already takes a number that says which port is being read, and there have been two entries in `controllers` all along. This chapter plugs things into the second port: another player, or a gun.
+
+### A gun that cannot aim
+
+The console's light gun looks as though it tells the game where it is pointing. It cannot. Inside the barrel there is a lens and one light sensor, and the sensor answers one question: *is the spot I am pointed at bright right now?* There is a trigger, and that is everything.
+
+The game does the rest. When the trigger is pulled it paints the whole screen black for one frame. On the next it paints a white box where a target is, and asks the gun if it sees light. Dark, then bright, means a hit. With two targets it shows two boxes on two frames, one after the other, and sees which frame the gun answers on. The black frame is there to stop a player from winning by pointing at a light bulb.
+
+A flash that short is visible because of how the old television made its picture. A single spot of light swept across the glass, line after line, and each point glowed for a fraction of a millisecond after the spot passed. The sensor is quick enough to catch that glow, and its circuit holds the answer for about as long as the beam takes to draw twenty more lines. This is why the gun does nothing on a modern flat set. There is no moving spot, and the picture arrives late.
+
+```js
+const gun = { pluggedIn: false, x: 0, y: 0, trigger: false };
+
+function gunSeesLight() {
+  runPictureChip();
+  const linesSince = beam.y - gun.y;
+  const beamHasPassed = linesSince > 0 || (linesSince === 0 && beam.dot > gun.x);
+  if (!beamHasPassed || linesSince > 20) return false;
+  const colour = screen[gun.y * 256 + gun.x];
+  return (colour & 0xFF) + ((colour >> 8) & 0xFF) + ((colour >> 16) & 0xFF) > 600;
+}
+
+function readGun() {
+  if (!gun.pluggedIn) return 0;
+  return (gunSeesLight() ? 0 : 0x08) | (gun.trigger ? 0x10 : 0);
+}
+```
+
+We have a `beam`, so we can ask the same question. `gunSeesLight` brings the picture chip up to the present, and then says yes if the beam has passed the place the gun is aimed at, not more than twenty lines ago, and what it drew there was bright. `screen` holds the colours as the television got them, so "bright" is a sum of red, green and blue.
+
+`readGun` is the call that has been at the end of `readController` since that chapter. The gun answers on two wires of the second port, with its sense upside down: bit 3 is set when the gun sees *nothing*. Bit 4 is the trigger.
+
+On the page, the pointer is the gun. A button plugs it in, and from then on the game is told where the pointer is over the screen and whether a button is down.
+
+```js host
+const gunSwitch = document.getElementById("gunSwitch");
+gunSwitch.addEventListener("click", () => {
+  gun.pluggedIn = !gun.pluggedIn;
+  gunSwitch.textContent = gun.pluggedIn ? "Unplug gun" : "Light gun";
+  canvas.style.cursor = gun.pluggedIn ? "crosshair" : "";
+  canvas.focus();
+});
+
+canvas.addEventListener("pointermove", event => {
+  const box = canvas.getBoundingClientRect();
+  gun.x = Math.max(0, Math.min(255, Math.floor((event.clientX - box.left) * 256 / box.width)));
+  gun.y = Math.max(0, Math.min(239, Math.floor((event.clientY - box.top) * 240 / box.height)));
+});
+canvas.addEventListener("pointerdown", () => { gun.trigger = true; });
+addEventListener("pointerup", () => { gun.trigger = false; });
+```
+
+### A second player
+
+The second player needs nothing new inside the machine. They need keys. `onKey` in "The page around the machine" looks a key up in two tables, and a key found in the second one is held on controller 1: W, A, S and D for directions, G and F for the two buttons.
+
+Two people at one keyboard is cramped, and many keyboards cannot report more than a few keys held at once. So the page also reads real controllers.
+
+```js host
+const padWiring = { a: 1, b: 0, select: 8, start: 9, up: 12, down: 13, left: 14, right: 15 };
+const padWas = [{}, {}];
+
+function readGamepads() {
+  if (!navigator.getGamepads) return;
+  let player = 0;
+  for (const pad of navigator.getGamepads()) {
+    if (!pad || pad.mapping !== "standard" || player > 1) continue;
+    for (const button in padWiring) {
+      const pressed = pad.buttons[padWiring[button]].pressed;
+      if (pressed !== padWas[player][button]) hold(button, pressed, player);
+      padWas[player][button] = pressed;
+    }
+    player++;
+  }
+}
+```
+
+Browsers number the buttons of a controller in a standard order, and `padWiring` says which number is which of our eight. The lower face button is B and the right-hand one is A, to match where they sit on the original. The first controller the browser reports is the first player, and the second is the second.
+
+A controller cannot tell the page that a button was pressed. The page has to ask, so `tick` calls `readGamepads` before every frame. It passes on only what has changed since the last time it asked, so that a controller lying untouched on the desk does not let go of the keys somebody is holding on the keyboard.
+
 ## Stopping time
 
-TODO prose
+A console cannot be paused from outside. Its state is spread across thousands of wires that hold their charge only while the clock runs. Ours is a few arrays and a few dozen numbers, and anything like that can be copied. Copy all of it, and the copy is a moment the machine can be sent back to.
+
+This is the first chapter about something no console could do, and the code is short. The hard part is the word *all*. A machine that comes back with one number missing does not crash. It carries on slightly wrong: a note that never stops, a split screen one line low. So the work in this chapter is mostly a list.
 
 ```js
 function parts() {
@@ -2946,9 +3251,77 @@ function thaw(frozen) {
 }
 ```
 
+`parts` is the first half of the list: the things that are arrays or objects. There is memory, the two chips, the beam, the four voices and the sampler, the sprite shortlist, and what the board is showing in its windows. The cartridge's program is not there, because it cannot change. Its pictures are there only if they are memory and can.
+
+`freeze` copies them. `structuredClone` is the browser's own way to copy a thing and everything inside it, typed arrays included. Beside the parts it puts three things from the board, and then the second half of the list, `loose`: every free-standing number and switch that was declared with `let` somewhere in the book and matters from one instruction to the next.
+
+JavaScript has no way to ask for those by name, so they are written out here, and written out again in `thaw`. This is the most fragile code in the book. A later chapter that adds a `let` and forgets to add it to both lists has broken the feature, and nothing will say so. A test in "How we know it works" stands guard: it freezes a running machine, lets it run on, thaws it, runs it again and insists on the same picture and the same sound.
+
+The boards are the reason for `board.freeze` and `board.thaw`. Each board keeps what it remembers in variables of its own, out of reach from here. So each one hands them over when asked and takes them back later. Boards 1, 4 and 9 got a line apiece for this, and the three most recent boards keep everything in one object so that they can hand over the object. A plain board remembers nothing and answers `null`.
+
+`pour` puts a moment back. It does not swap the old arrays for the saved ones. It copies the saved bytes *into* the arrays that are already there, because the rest of the book holds on to those arrays. `screen`'s drawing code, board 5's borrowed tables and the page's sound code all kept hold of an array when they started and would never hear of a replacement.
+
+`thaw` clones the moment before pouring it, so that a moment can be gone back to more than once. Its last line tells the picture chip that whatever it had half-drawn belongs to another time.
+
+What a moment leaves out is anything that is on its way out of the machine: the picture on the screen and the sound not yet played. After a thaw the screen shows the old frame until the next one is drawn.
+
+### Backwards
+
+A moment for a small cartridge is about fifteen thousand bytes. That is small enough to take one after every frame and keep the last ten seconds' worth.
+
+```js host
+const moments = [];
+let rewinding = false, keptMoment = null;
+
+function keepMoment() {
+  moments.push(freeze());
+  if (moments.length > 600) moments.shift();
+}
+
+function stepBack() {
+  if (moments.length === 0) return;
+  thaw(moments.pop());
+  runFrame();
+  samples.length = 0;
+}
+
+function forgetMoments() {
+  moments.length = 0;
+  keptMoment = null;
+}
+
+function rewindWhile(element, down, up, wanted = () => true) {
+  element.addEventListener(down, event => { if (wanted(event)) { rewinding = true; event.preventDefault(); } });
+  element.addEventListener(up, event => { if (wanted(event)) rewinding = false; });
+}
+rewindWhile(canvas, "keydown", "keyup", event => event.code === "Backspace");
+rewindWhile(document.getElementById("rewind"), "pointerdown", "pointerup");
+document.getElementById("rewind").addEventListener("pointerleave", () => { rewinding = false; });
+
+document.getElementById("keep").addEventListener("click", () => { keptMoment = freeze(); canvas.focus(); });
+document.getElementById("return").addEventListener("click", () => {
+  if (keptMoment) { thaw(keptMoment); moments.length = 0; }
+  canvas.focus();
+});
+```
+
+`keepMoment` runs after each frame and throws away the oldest when there are more than six hundred. To go backwards, `stepBack` takes the newest moment off the pile, thaws it and runs one frame, so that there is a picture to show. That frame is thrown away with the next step back, and its sound is thrown away at once. Time runs backwards in silence.
+
+While Backspace or the Rewind button is held, `tick` calls `stepBack` where it would have called `runFrame`. Let go, and the game carries on from wherever that was. A missed jump costs a second.
+
+Keep and Return are the same thing without the pile. One moment is frozen when asked for, and thawed when asked for. Changing the cartridge forgets it, since a moment from one game poured into another would be nonsense.
+
+Neither survives closing the page. A moment could be written to the browser's storage next to the battery saves, and that would take a dozen lines. We have not written them.
+
 ## Looking inside
 
-TODO prose
+Everything so far has shown the machine from outside: a picture and a sound. This chapter opens the lid. Because the machine is a program, looking at it while it runs costs almost nothing, and the views here are the ones this book's own mistakes were found with.
+
+### Reading a program back
+
+The processor reads bytes and acts on them. A *disassembler* reads the same bytes and writes down what the processor would do: `A9 05` comes back as `LDA #$05`. People who take games apart live in this view.
+
+We already have what it needs. The table of instructions built in "Filling in the instructions" holds each instruction's name, and for most of them the way it finds its operand. Building the listing from the same table has a pleasant result. The listing cannot disagree with the machine about what a byte means.
 
 ```js
 const operandShapes = {
@@ -2978,6 +3351,105 @@ function describe(address) {
   return { text: (instruction.name + " " + written).trim(), length };
 }
 ```
+
+`operandShapes` is how each way of finding an operand is written down by convention: a `#` for a value given outright, brackets for an address found through another address, `,X` for one with X added. The run of `n`s shows where the number goes and how many digits it has. That is also how `describe` knows how long an instruction is, by counting pairs of `n`s. A branch is the one cheat. It is written with the full address it would jump to, four digits, but takes only one byte in the program.
+
+`simpleModes` fills in the few instructions that the table marks as *simple* and so have no recorded mode, though they do have operands: the jumps, and four of the undocumented ones.
+
+`peek` is a read that changes nothing. A listing must be able to look at any address without the machine noticing, and reading a mailbox is not innocent. Reading `$2002` lowers a flag, and reading `$4016` uses up a button. So `peek` sees memory and the cartridge and reads every mailbox as zero.
+
+The listing is checked the way the processor is. The test in "How we know it works" that follows a real console through eight thousand instructions also compares every line of this listing with the one the console's own log gives.
+
+### Three views
+
+The page gets a panel that folds away, and three things in it.
+
+```js host
+const inside = document.getElementById("inside");
+const listing = document.getElementById("listing");
+const sheetsContext = document.getElementById("sheets").getContext("2d");
+const tablesContext = document.getElementById("tables").getContext("2d");
+const sheetsImage = sheetsContext.createImageData(256, 144);
+const tablesImage = tablesContext.createImageData(256, 240);
+const sheetsPixels = new Uint32Array(sheetsImage.data.buffer);
+const tablesPixels = new Uint32Array(tablesImage.data.buffer);
+
+function tilePixel(sheet, tile, x, y) {
+  const address = sheet * 0x1000 + tile * 16 + y;
+  const row = at => cartridge.pictures[board.pictureWindow[at >> 10] + (at & 0x3FF)];
+  return ((row(address) >> (7 - x)) & 1) | (((row(address + 8) >> (7 - x)) & 1) << 1);
+}
+
+function drawSheets() {
+  for (let y = 0; y < 128; y++)
+    for (let x = 0; x < 256; x++) {
+      const pixel = tilePixel(x >> 7, (y >> 3) * 16 + ((x >> 3) & 15), x & 7, y & 7);
+      sheetsPixels[y * 256 + x] = tints[0][ppu.palette[pixel] & 0x3F];
+    }
+  for (let y = 128; y < 144; y++)
+    for (let x = 0; x < 256; x++) sheetsPixels[y * 256 + x] = tints[0][ppu.palette[x >> 3] & 0x3F];
+  sheetsContext.putImageData(sheetsImage, 0, 0);
+}
+
+function drawTables() {
+  const sheet = ppu.control & 0x10 ? 1 : 0;
+  for (let y = 0; y < 240; y++)
+    for (let x = 0; x < 256; x++) {
+      const column = x >> 2, row = y >> 2;                           // a tile is 4 pixels across at half size
+      const start = 0x2000 + (row >= 30 ? 0x800 : 0) + (column >= 32 ? 0x400 : 0);
+      const tileX = column & 31, tileY = row % 30;
+      const tile = pictureRead(start + tileY * 32 + tileX);
+      const colourByte = pictureRead(start + 0x3C0 + (tileY >> 2) * 8 + (tileX >> 2));
+      const palette = (colourByte >> (((tileY & 2) << 1) | (tileX & 2))) & 3;
+      const pixel = tilePixel(sheet, tile, (x & 3) * 2, (y & 3) * 2);
+      tablesPixels[y * 256 + x] = tints[0][ppu.palette[pixel ? palette * 4 + pixel : 0] & 0x3F];
+    }
+  tablesContext.putImageData(tablesImage, 0, 0);
+
+  const left = ((ppu.nextCamera & 0x1F) * 8 + ppu.fineX + (ppu.nextCamera & 0x400 ? 256 : 0)) / 2;
+  const top = (((ppu.nextCamera >> 5) & 0x1F) * 8 + ((ppu.nextCamera >> 12) & 7) + (ppu.nextCamera & 0x800 ? 240 : 0)) / 2;
+  tablesContext.strokeStyle = "#ff4030";
+  for (const x of [left, left - 256])
+    for (const y of [top, top - 240]) tablesContext.strokeRect(x + 0.5, y + 0.5, 128, 120);
+}
+
+function writeListing() {
+  const hex = (value, digits) => value.toString(16).toUpperCase().padStart(digits, "0");
+  const rows = ["A " + hex(cpu.a, 2) + "  X " + hex(cpu.x, 2) + "  Y " + hex(cpu.y, 2) + "  SP " + hex(cpu.sp, 2)
+              + "  line " + beam.y + " dot " + beam.dot];
+  for (let address = cpu.pc, n = 0; n < 8; n++) {
+    const { text, length } = describe(address);
+    rows.push((n === 0 ? "> " : "  ") + hex(address, 4) + "  " + text);
+    address = (address + length) & 0xFFFF;
+  }
+  listing.textContent = rows.join("\n");
+}
+
+function showInside() {
+  if (!inside.open) return;
+  drawSheets();
+  drawTables();
+  writeListing();
+}
+
+document.getElementById("oneStep").addEventListener("click", () => {
+  playing = false;
+  document.getElementById("pause").textContent = "Resume";
+  step();
+  runPictureChip();
+  runSound();
+  paint();
+});
+inside.addEventListener("toggle", paint);
+```
+
+`drawSheets` shows the two sheets of tiles the picture chip can reach at this moment, 256 tiles each, side by side, with the palette's 32 slots in a strip underneath. A tile has no colours of its own, so the sheets are drawn in the first background palette. Watching this view while a game on a bigger board runs is the quickest way to understand bank switching: the sheets flicker from one set of drawings to another as the board changes its windows.
+
+`drawTables` shows all four tile tables at half size, as one picture of 512 by 480 squeezed into the space of the screen, with the camera's view outlined in red. The game's screen is that red box. Everything outside it is what the game has drawn and not yet shown, or shown and not yet drawn over. With horizontal wiring the bottom half repeats the top. With vertical wiring the right repeats the left. Scroll a game and the box slides and wraps round the edges.
+
+`writeListing` puts the registers, the beam's position and the next eight instructions into text. The button under it pauses the machine and runs exactly one instruction, then brings the other two chips level so that every view is true to that instant.
+
+`showInside` is called by `paint` after every frame, and does nothing while the panel is shut, so the views cost nothing until they are opened.
 
 ## Appendix: a cartridge of our own
 
