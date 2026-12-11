@@ -12,7 +12,7 @@ Each block has a number in the margin, like §12, so one part of the book can po
 
 Ten blocks have a dashed edge. They are first versions: the simple way to do something, written out because the simple way is the one to understand first. A later chapter replaces each of them with a better one, and the margin says which. The first version stays in the book and is left out of the emulator. Those ten are the only exceptions to "glued end to end".
 
-That is also the shape of the book. The chapters up to "Bigger cartridges" build a whole console the plain way, and it plays games. The chapters after that go back over it and make it exact: first *when* things happen, to the dot and the cycle, and then more cartridges, the colours, and a second kind of console. The last few are about what a program can do that a console could not, and about how any of this is known to be right.
+That is also the shape of the book. The chapters up to "Bigger cartridges" build a whole console the plain way, and it plays games. The chapters after that go back over it and make it exact: first *when* things happen, to the dot and the cycle, and then more cartridges, the colours, and a second kind of console. The last few are about what a program can do that a console could not, about writing programs *for* the machine, with two small cartridges as examples, and about how any of this is known to be right.
 
 The emulator is written in JavaScript so the book can run itself in your browser. You do not need to know JavaScript well. You need to know what a function, an array and an `if` are. Numbers that start with `0x` are hexadecimal; the prose writes the same numbers the way NES programmers do, with a dollar sign, so `0x2002` in code is `$2002` in a sentence.
 
@@ -21,7 +21,7 @@ Three promises about scope, so you know what you are holding:
 - It runs real games. The parts of the machine that games depend on are all here: the processor, the picture chip, sprites, scrolling, two controllers and a light gun, all five sound voices, and fifteen kinds of cartridge, for both the American and the European console.
 - It is checked. The chapter "How we know it works" holds the tests, and they are part of the text like everything else. Where the book says something happens on an exact dot or cycle, a test cartridge written by the people who measured real consoles agrees.
 - It still prefers clarity to precision where it has to choose. The real picture chip does a little work every 186 billionths of a second. This one works out a whole line at a time, and goes back over a line only when a game changes something half-way along it. "What this book leaves out" is the list of what that and a few other shortcuts cost.
-- It is small. The whole machine is about sixteen hundred lines.
+- It is small. The whole machine is about fifteen hundred lines, not counting the two cartridges at the back.
 
 ## The machine in one picture
 
@@ -553,7 +553,11 @@ teachSimple("SED", 0xF8, 2, () => { cpu.decimal = true; });
 teachSimple("NOP", 0xEA, 2, () => {});
 ```
 
-That is all fifty-six.
+That is all fifty-six. The next chapter will add to the table, so we note down now which entries are the official ones. One later chapter wants to know.
+
+```js
+const wasOfficial = instructions.map(instruction => true);
+```
 
 ## One step
 
@@ -979,7 +983,7 @@ A scroll value is a pixel position from 0 to 255. Its top five bits are a tile c
 
 ```js
 function readPictureChip(box) {
-  catchUp();
+  catchUp(box === 7);
   if (box === 2) {
     settleRace();
     const news = ppu.status;
@@ -1863,9 +1867,12 @@ function composeLine(y) {
 function showDot(x, y) {
   if (lineIsStale) { composeLine(y); lineIsStale = false; }
   screen[y * 256 + x] = colourOf(line[x]);
+  record(x, y, line[x]);
   if (x === zeroHitAt) ppu.status |= 0x40;
 }
 ```
+
+`record` keeps a second copy of each dot in another form, for "What the television does to it", and can be ignored until then.
 
 `lineIsStale` is the trick that buys back changes in the middle of a line. A line is composed when its first dot is shown. If the processor touches a mailbox while the beam is part-way across, the composed line may no longer be what the chip would draw, so it is marked stale and composed again before the next dot. The pixels already on the screen stay as they were. The pixels still to come are taken from the new version. A game that switches the background off at dot 128 gets half a line of background.
 
@@ -1918,13 +1925,13 @@ function runPictureChip(dotsAgo = 0) {
   while (beam.dotsDone < dotsDue) { oneDot(); beam.dotsDone++; }
 }
 
-function catchUp() {
+function catchUp(changesThePicture = true) {
   runPictureChip();
-  lineIsStale = true;
+  if (changesThePicture) lineIsStale = true;
 }
 ```
 
-`catchUp` is the call that has been sitting on the first line of `writePictureChip` and `readPictureChip` since "The eight mailboxes". Before the processor reads or writes a mailbox, the chip is run forward to the present. Then the line is marked stale, because the processor is about to change something.
+`catchUp` is the call that has been sitting on the first line of `writePictureChip` and `readPictureChip` since "The eight mailboxes". Before the processor reads or writes a mailbox, the chip is run forward to the present. Then the line is marked stale, because the processor is about to change something. A read changes nothing, unless it is a read of `$2007`, which moves the camera. That exception is worth its one argument: a game waiting for sprite zero reads the status byte thousands of times a frame, and composing a line afresh for each of them would be most of the work the machine does.
 
 And the frame, which was the longest function in the book, is now the shortest.
 
@@ -2767,33 +2774,44 @@ const blackVolts = 0.518, whiteVolts = 1.962;
 
 function waveIsUp(hue, twelfth) { return (hue + twelfth + 8) % 12 < 6; }
 
-function colourFromSignal(number, tint) {
+function signalAt(number, tint, twelfth) {
   const hue = number & 15, row = hue > 13 ? 1 : number >> 4;
   const high = hue > 12 ? lowVolts[row] : highVolts[row];
   const low = hue === 0 ? highVolts[row] : lowVolts[row];
 
-  let brightness = 0, orange = 0, purple = 0;
-  for (let twelfth = 0; twelfth < 12; twelfth++) {
-    let volts = waveIsUp(hue, twelfth) ? high : low;
-    const dimmed = (tint & 1 && waveIsUp(12, twelfth)) || (tint & 2 && waveIsUp(4, twelfth)) || (tint & 4 && waveIsUp(8, twelfth));
-    if (dimmed) volts *= 0.746;
-    const level = (volts - blackVolts) / (whiteVolts - blackVolts) / 12;
-    brightness += level;
-    orange += level * Math.cos(Math.PI * twelfth / 6) * 1.6;
-    purple += level * Math.sin(Math.PI * twelfth / 6) * 1.6;
-  }
+  let volts = waveIsUp(hue, twelfth) ? high : low;
+  const dimmed = (tint & 1 && waveIsUp(12, twelfth)) || (tint & 2 && waveIsUp(4, twelfth)) || (tint & 4 && waveIsUp(8, twelfth));
+  if (dimmed) volts *= 0.746;
+  return (volts - blackVolts) / (whiteVolts - blackVolts);
+}
 
-  const channel = amount => Math.round(255 * Math.min(1, Math.max(0, amount)));
+const orangeWave = Float64Array.from({ length: 12 }, (_, twelfth) => 1.6 * Math.cos(Math.PI * twelfth / 6));
+const purpleWave = Float64Array.from({ length: 12 }, (_, twelfth) => 1.6 * Math.sin(Math.PI * twelfth / 6));
+
+function channel(amount) { return Math.round(255 * Math.min(1, Math.max(0, amount))); }
+
+function colourFrom(brightness, orange, purple) {
   const red   = channel(brightness + 0.946882 * orange + 0.623557 * purple);
   const green = channel(brightness - 0.274788 * orange - 0.635691 * purple);
   const blue  = channel(brightness - 1.108545 * orange + 1.709007 * purple);
   return 0xFF000000 | (blue << 16) | (green << 8) | red;
 }
+
+function colourFromSignal(number, tint) {
+  let brightness = 0, orange = 0, purple = 0;
+  for (let twelfth = 0; twelfth < 12; twelfth++) {
+    const level = signalAt(number, tint, twelfth) / 12;
+    brightness += level;
+    orange += level * orangeWave[twelfth];
+    purple += level * purpleWave[twelfth];
+  }
+  return colourFrom(brightness, orange, purple);
+}
 ```
 
-`lowVolts` and `highVolts` are the four pairs, measured on the chip's pin. `waveIsUp` says whether the square wave for a hue is up on a given tick.
+`lowVolts` and `highVolts` are the four pairs, measured on the chip's pin. `waveIsUp` says whether the square wave for a hue is up on a given tick. `signalAt` is the chip's side of the bargain: the voltage on the pin for one colour number at one tick, on a scale where black is 0 and white is 1.
 
-`colourFromSignal` plays the television. It walks the twelve ticks of one wave and does to them what the set's circuits do. The average of the twelve voltages is the brightness. Multiplying by a cosine and a sine in step with the ripple, and averaging, gives two more numbers that say how much ripple there is and when it peaks. Television engineers call the pair I and Q. We call them `orange` and `purple`, because more of the first pushes a colour towards orange and away from blue, and more of the second pushes it towards purple and away from green. The last three lines are the standard recipe for turning those three numbers into red, green and blue.
+`colourFromSignal` plays the television. It walks the twelve ticks of one wave and does to them what the set's circuits do. The average of the twelve voltages is the brightness. Multiplying by a cosine and a sine in step with the ripple, and averaging, gives two more numbers that say how much ripple there is and when it peaks. Television engineers call the pair I and Q. We call them `orange` and `purple`, because more of the first pushes a colour towards orange and away from blue, and more of the second pushes it towards purple and away from green. `colourFrom` is the standard recipe for turning those three numbers into red, green and blue.
 
 The 1.6 is the *colour* knob on the front of the set. Turned down to zero it gives a black-and-white picture. We have set it where the result agrees with the table this block replaces. The two never differ by more than 6 parts in 255, which is why the picture has not visibly changed.
 
@@ -2803,7 +2821,7 @@ Square waves are also why the palette looks as it does: strong, slightly sour co
 
 The three tint bits from "Tint and grey" work on the signal too. Each one pulls the voltage down by about a quarter during six of the twelve ticks, the six where one particular hue would be up. A wave that is lower for half its length is dimmer on average. It has also had a ripple added to it, timed opposite to the hue that was pulled down. So the picture gets darker and leans towards the colour that was left alone. With all three bits set, every tick is pulled down and the lean cancels: the picture is only darker.
 
-The middle of `colourFromSignal` is that rule, and the next block uses it to work out all eight tinted palettes once, when the page loads.
+The middle of `signalAt` is that rule, and the next block uses it to work out all eight tinted palettes once, when the page loads.
 
 ```js replaces #tints
 const tints = [];
@@ -2818,7 +2836,109 @@ function colourOf(slot) {
 
 Nothing else changes. `colourOf` looks up the same slot in a different table.
 
-There is one more consequence of this scheme that we do not draw. Because colour is timing, and each pixel lasts only two thirds of a wave, a real set cannot tell exactly where one colour stops and the next starts. Sharp edges pick up fringes, and fine patterns of two colours melt into a third. Some games drew with that in mind. Ours shows every pixel as a clean square of the colour it would have had if it were a mile wide.
+This chapter made one simplification, and it is a large one. It asked what colour a television shows when the same colour number goes on for ever. Pixels do not go on for ever. The next chapter asks what happens at the edges.
+
+## What the television does to it
+
+Every picture this book has drawn so far is made of clean squares. No player in 1988 ever saw one. They saw what a television made of the signal, and the television could not follow it.
+
+The trouble is in the last chapter's numbers. Colour is a ripple, and the set finds a colour by watching the ripple for a whole wave or more. But a pixel does not last a whole wave. It lasts eight ticks of the chip's clock and a wave takes twelve. By the time the set has seen enough of one pixel to know its colour, the next pixel has begun.
+
+So the set is always looking at a stretch of signal that belongs to two or three pixels, and reporting one colour for it. Three things follow, and anyone who played on a real set will know all three.
+
+- **Colours spread sideways.** A red pixel between two blue ones is not red. It is whatever the set makes of some red and some blue.
+- **Edges grow fringes.** Where the brightness jumps, as at the edge of a white letter, the jump itself looks to the set like a moment of ripple. It paints a sliver of colour there that is in neither pixel.
+- **Fine patterns melt.** A checkerboard of two colours changes faster than the set can follow, and it shows one colour that is neither. Artists knew, and used it to get colours and shadings the palette does not have.
+
+### Keeping what was sent
+
+To play the television we need what went down the wire, not what we decided it looked like. So for every dot the machine keeps the colour number and the tint that were sent. This is the `record` that `showDot` has been calling since "Counting dots".
+
+```js
+const sent = new Uint16Array(256 * 240);
+const startOfWave = new Uint8Array(240);
+
+function record(x, y, slot) {
+  const number = ppu.palette[slot] & (ppu.mask & 0x01 ? 0x30 : 0x3F);
+  sent[y * 256 + x] = (ppu.mask >> 5) * 64 + number;
+  if (x === 0) startOfWave[y] = beam.dotsDone * 8 % 12;
+}
+
+const signals = [];
+for (let tint = 0; tint < 8; tint++)
+  signals.push(Float32Array.from({ length: 64 * 12 }, (_, n) => signalAt(Math.floor(n / 12), tint, n % 12)));
+```
+
+There is one more thing to keep, and it is the subtle one. The ripple does not start afresh on every line. It runs on from the moment the console is switched on, and a line is 341 dots, which is not a whole number of waves. So each line begins a third of a wave later than the line above, and each picture begins somewhere else again. `startOfWave` notes, for each line, how far through a wave the ripple was at the line's first dot. It works that out from the count of every dot since power-on, which "Counting dots" has been keeping in `beam.dotsDone`.
+
+`signals` is `signalAt` from the last chapter worked out ahead of time: for each tint and each colour number, the voltage at each of the twelve ticks.
+
+### Playing the set
+
+```js
+const ticksInLine = 24 + 256 * 8 + 24;
+const brightnessSoFar = new Float64Array(ticksInLine);
+const orangeSoFar = new Float64Array(ticksInLine);
+const purpleSoFar = new Float64Array(ticksInLine);
+
+function television(picture) {
+  for (let y = 0; y < 240; y++) {
+    let twelfth = startOfWave[y], tick = 24, brightness = 0, orange = 0, purple = 0;
+    for (let x = 0; x < 256; x++) {
+      const code = sent[y * 256 + x], signal = signals[code >> 6], from = (code & 63) * 12;
+      for (const end = tick + 8; tick < end; tick++) {
+        const level = signal[from + twelfth];
+        brightnessSoFar[tick] = brightness += level;
+        orangeSoFar[tick] = orange += level * orangeWave[twelfth];
+        purpleSoFar[tick] = purple += level * purpleWave[twelfth];
+        if (++twelfth === 12) twelfth = 0;
+      }
+    }
+    brightnessSoFar.fill(brightness, tick);
+    orangeSoFar.fill(orange, tick);
+    purpleSoFar.fill(purple, tick);
+
+    for (let x = 0; x < 256; x++) {
+      const middle = 24 + x * 8 + 3;
+      picture[y * 256 + x] = colourFrom((brightnessSoFar[middle + 6] - brightnessSoFar[middle - 6]) / 12,
+                                        (orangeSoFar[middle + 12] - orangeSoFar[middle - 12]) / 24,
+                                        (purpleSoFar[middle + 12] - purpleSoFar[middle - 12]) / 24);
+    }
+  }
+}
+```
+
+The first loop walks along one line of signal, eight ticks to a pixel, 2,048 ticks to a line, with room for a little black before and after. Each pixel's stretch is cut from that colour's wave at wherever the ripple has got to, so two pixels of the same colour side by side join up into one unbroken wave.
+
+As it goes it keeps three running totals: of the signal, and of the signal multiplied by each of the two waves from the last chapter. The totals are a way to avoid work. The sum of any stretch of the line is the total at its end less the total just before its start, so the second loop can ask for the sum of twenty-four ticks with one subtraction and never add anything up twice.
+
+The second loop is the set. For each pixel of the picture it looks at the signal around the middle of that pixel and does what `colourFromSignal` did: averages for brightness, and averages the two products for colour. The difference is that the stretch it looks at is no longer all one colour. Brightness is taken from twelve ticks, which is one whole wave and so a pixel and a half. Colour is taken from twenty-four, which is three pixels. A real set is blurrier about colour than about brightness in just this way, and the standard was designed around the fact that eyes are too.
+
+Where the picture is one flat colour, every stretch is all one colour, and the answer is exactly the one in the last chapter's table. That is checked by a test. Everything interesting happens at edges.
+
+### Why the fringes crawl
+
+Look closely at the edge of anything on a real set and the fringe is not still. It creeps.
+
+That is `startOfWave`. The same white letter on a black ground gets a different fringe on each of three lines running, because the ripple is a third of a wave further on each time. A vertical edge comes out as a faint diagonal weave. And because a frame is not a whole number of waves either, the weave is in a different place in the next picture.
+
+Now the missing dot from "The last cycle of an instruction" can be seen doing its job. A frame is two thirds of a wave short of a whole number, so with every frame the same length the pattern would take three frames to come round, and the eye would see it climbing steadily. With one dot dropped from every other frame, the pattern comes round in two. It flips between two positions sixty times a second, too fast to follow, and the eye settles on the average. Nintendo could not get rid of the weave, so they made it flicker.
+
+### On the page
+
+```js host
+let blurred = false;
+
+document.getElementById("television").addEventListener("click", event => {
+  blurred = !blurred;
+  event.target.textContent = blurred ? "Clean squares" : "Television";
+  canvas.focus();
+});
+```
+
+Press Television in the console beside this text and `paint` hands the picture to the function above. Look at the mortar between the bricks, which picks up colours that are not in the palette. Then swap to the second cartridge and look at the water. Its deep part is a checkerboard of two blues, drawn that way on purpose. Through the set the squares are gone, and what is left is a blue between the two, with a faint slanting grain, that is not in the console's palette.
+
+This is a plain set, and three things about it are simpler than the real one. It gives one colour for each pixel, where a real tube has no pixels and shows the blur at a finer grain than this. It filters with the simplest filter there is, an average, where real sets used several designs that differ in how sharp they are and how much fringe they leave. And it treats a European console the same way, though the European signal is built differently: it reverses the ripple on every other line, which cancels most of the fringes, at the cost of colours that smear downwards a little instead.
 
 ## Fifty hertz
 
@@ -2866,15 +2986,17 @@ function chooseRegion(name) {
   noisePeriods.splice(0, 16, ...standard.noisePeriods);
   samplerPeriods.splice(0, 16, ...standard.samplerPeriods);
 
-  [tints[1], tints[2]] = [tints[2], tints[1]];
-  [tints[5], tints[6]] = [tints[6], tints[5]];
+  for (const table of [tints, signals]) {
+    [table[1], table[2]] = [table[2], table[1]];
+    [table[5], table[6]] = [table[6], table[5]];
+  }
 
   beam.y = beam.dot = 0;
   beam.dotsDone = Math.floor(cpu.clock * dotsPerCycle);
 }
 ```
 
-The two swaps in the middle are the promise made at the end of "Tint and grey". The European picture chip has its red and green tint switches crossed, so we cross the tables.
+The two swaps in the middle are the promise made at the end of "Tint and grey". The European picture chip has its red and green tint switches crossed, so we cross the tables, both the table of colours and the table of signals behind it.
 
 The last two lines are housekeeping. The beam might be on line 300 of a frame that now has 262, and the count of dots owed was worked out at the old rate.
 
@@ -2945,6 +3067,8 @@ Everything up to this point is the machine, and none of it knows what a browser 
 
 A browser calls `tick` each time the display is ready for a new image. Displays run at different speeds, so we do not assume one call means one frame. We keep count of how much real time has passed and run as many NES frames as that time has earned. How long a frame lasts follows from the numbers in "Fifty hertz": 341 dots a line, so many lines, so many dots a second. It comes to 16.64 milliseconds for an American console and 20.00 for a European one.
 
+`paint` puts the picture on the page, either as clean squares or, if the Television button has been pressed, the way "What the television does to it" worked out.
+
 `tick` mentions four things from chapters still to come, each one line. Time can run backwards, and every frame is kept for that purpose: "Stopping time". Controllers are asked what is pressed: "The light gun and a second player". And after the picture is painted, `showInside` may paint some more: "Looking inside".
 
 ```js host
@@ -2974,7 +3098,8 @@ function tick(now) {
 }
 
 function paint() {
-  pixels.set(screen);
+  if (blurred) television(pixels);
+  else pixels.set(screen);
   context.putImageData(image, 0, 0);
   showInside();
 }
@@ -3474,9 +3599,142 @@ inside.addEventListener("toggle", paint);
 
 `showInside` is called by `paint` after every frame, and does nothing while the panel is shut, so the views cost nothing until they are opened.
 
+## An assembler
+
+"Looking inside" turned bytes back into words: `A9 05` into `LDA #$05`. This chapter goes the other way. It is the tool every game for this console was written with, and the two cartridges at the end of this book are written with it.
+
+An *assembler* reads a program written one instruction to a line and produces the bytes. The job has an easy half and a hard half. The easy half is looking things up: `LDA #$05` is the instruction called `LDA` in the mode called `imm`, and the table of instructions already knows that pair is opcode `$A9`. The hard half is addresses. A jump needs to know where its target ended up, and that depends on the size of everything before the target, which may include the jump.
+
+### What a line can say
+
+| Line | Meaning |
+|---|---|
+| `loop:` | This place in the program is called `loop` |
+| `score = $10` | The name `score` means the number `$10` |
+| `LDA score` | An instruction. Its operand is written the way "Where an instruction finds its data" listed |
+| `.byte 1, 2, 3` | These bytes, exactly: for tables and pictures |
+| `.word loop, 500` | The same, two bytes each, low half first |
+| `; anything` | A note for the reader. The assembler skips it |
+
+A number can be written in hexadecimal with a `$`, in binary with a `%`, or in plain decimal. Wherever a number can go, so can a name, or a small sum like `table+1`. A `<` in front takes the low byte of what follows and a `>` takes the high byte, for loading a two-byte address one half at a time.
+
+```js
+function valueOf(text, places, mustExist) {
+  text = text.trim();
+  if (text[0] === "<") return valueOf(text.slice(1), places, mustExist) & 0xFF;
+  if (text[0] === ">") return valueOf(text.slice(1), places, mustExist) >> 8;
+
+  return text.split(/(?=[+-])/).reduce((sum, term) => {
+    const sign = term[0] === "-" ? -1 : 1;
+    const word = term.replace(/^[+-]/, "").trim();
+    if (word[0] === "$") return sum + sign * parseInt(word.slice(1), 16);
+    if (word[0] === "%") return sum + sign * parseInt(word.slice(1), 2);
+    if (/^\d/.test(word)) return sum + sign * Number(word);
+    if (mustExist && !(word in places)) throw new Error("Nothing is called " + word + ".");
+    return sum + sign * places[word];
+  }, 0);
+}
+```
+
+A name nobody has defined yet gives `undefined`, and arithmetic on that gives *not a number*. For the moment that is exactly what it should mean.
+
+### From words to an opcode
+
+The instruction table is indexed by opcode. An assembler needs it the other way round, indexed by name and mode. One loop turns it over.
+
+```js
+const opcodeFor = {};
+for (const wantOfficial of [true, false])
+  instructions.forEach((instruction, opcode) => {
+    if ((wasOfficial[opcode] === true) !== wantOfficial) return;
+    const mode = instruction.kind === "branch" ? "rel" : instruction.mode || simpleModes[opcode] || "none";
+    opcodeFor[instruction.name + " " + mode] ??= opcode;
+  });
+
+const operandForms = [
+  [/^#(.+)$/, ["imm"]],
+  [/^\((.+),X\)$/i, ["izx"]],
+  [/^\((.+)\),Y$/i, ["izy"]],
+  [/^\((.+)\)$/, ["ind"]],
+  [/^(.+),X$/i, ["zpx", "abx"]],
+  [/^(.+),Y$/i, ["zpy", "aby"]],
+  [/^A?$/i, ["acc", "none"]],
+  [/^(.+)$/, ["zp", "abs", "rel"]],
+];
+```
+
+The loop goes round twice so that the official instructions get in first. Several of the unofficial ones share a name with an official one, and `NOP` should mean the real `NOP`. An unofficial instruction with a name of its own, like `LAX`, is there for anyone who wants it.
+
+`operandForms` is the table from "Looking inside" read backwards. That chapter had a shape for each mode and filled in the digits. This one has a pattern for each shape and takes the digits out. Most shapes fit two modes, a short one for addresses in the zero page and a long one for everything else, and the assembler has to choose.
+
+### Two walks
+
+Now the hard half. The assembler walks the program twice.
+
+On the first walk it cannot know where anything is, because it has not got there yet. It does not need to. It needs only the *size* of each line, so that it can count bytes and learn where every label falls. On the second walk every name is known, and it writes the real bytes.
+
+```js
+function assemble(source, origin, known = {}) {
+  const places = { ...known };
+  const isLong = [];
+  let bytes;
+
+  for (const lastWalk of [false, true]) {
+    bytes = [];
+    source.split("\n").forEach((text, lineNumber) => {
+      const here = origin + bytes.length;
+      const number = words => valueOf(words, places, lastWalk);
+      let line = text.replace(/;.*/, "").trim();
+
+      const label = /^(\w+):\s*(.*)$/.exec(line);
+      if (label) { places[label[1]] = here; line = label[2]; }
+      const naming = /^(\w+)\s*=\s*(.+)$/.exec(line);
+      if (naming) { places[naming[1]] = number(naming[2]); return; }
+      if (line === "") return;
+
+      const [, word, rest] = /^(\.?\w+)\s*(.*)$/.exec(line);
+      if (word === ".byte") { for (const item of rest.split(",")) bytes.push(number(item) & 0xFF); return; }
+      if (word === ".word") { for (const item of rest.split(",")) bytes.push(number(item) & 0xFF, (number(item) >> 8) & 0xFF); return; }
+
+      for (const [form, modes] of operandForms) {
+        const found = form.exec(rest);
+        const fitting = modes.filter(mode => word.toUpperCase() + " " + mode in opcodeFor);
+        if (!found || fitting.length === 0) continue;
+
+        const value = found[1] ? number(found[1]) : 0;
+        if (!lastWalk) isLong[lineNumber] = !(value < 256);
+        const mode = isLong[lineNumber] ? fitting[fitting.length - 1] : fitting[0];
+        bytes.push(opcodeFor[word.toUpperCase() + " " + mode]);
+
+        if (mode === "rel") {
+          const hop = value - (here + 2);
+          if (lastWalk && (hop < -128 || hop > 127)) throw new Error("Line " + (lineNumber + 1) + ": too far to branch.");
+          bytes.push(hop & 0xFF);
+        }
+        else if (/nnnn/.test(operandShapes[mode])) bytes.push(value & 0xFF, (value >> 8) & 0xFF);
+        else if (/nn/.test(operandShapes[mode])) bytes.push(value & 0xFF);
+        return;
+      }
+      throw new Error("Line " + (lineNumber + 1) + " makes no sense: " + text.trim());
+    });
+  }
+  return { bytes, places };
+}
+```
+
+The top of the loop peels a line apart: the note goes, then a label, then a naming, then the two directives. What is left is an instruction, and the inner loop tries each form of operand until one fits and the instruction has a mode to match.
+
+The choice between short and long is made on the first walk and remembered in `isLong`. If the operand's value is known by then and is less than 256, the instruction is short. If the value is large, or not yet known, it is long. That is why a program gives names to its zero-page variables at the top, before the first line that uses them. A name that turns up later is assumed to be a full address, and nearly always is one, because it is a label.
+
+The choice must be remembered and not made again. On the second walk every name is known, and a line that was counted as three bytes might look as if it could be two. If it shrank, every label after it would be one byte out, and so would every jump to them.
+
+The other two arguments are where the program will sit in memory, which the assembler needs because jumps hold real addresses, and a list of names that are already known. The second cartridge uses that list to let one piece of a program find another.
+
+A real assembler does more. It has macros, it can do arithmetic of every kind, and it complains more helpfully. But every game on this console could have been written with what is here, slowly.
+
 ## Appendix: a cartridge of our own
 
-A book about a console should come with a game, and this one cannot ship anyone else's. So here is a very small cartridge written for the occasion: a ball bounces around a brick wall and beeps when it hits an edge. The direction pad steers it. A beeps on demand.
+A book about a console should come with a game, and this one cannot ship anyone else's. So here is a very small cartridge written for the occasion, and after it a larger one. This first one is simple: a ball bounces around a brick wall and beeps when it hits an edge. The direction pad steers it. A beeps on demand.
 
 It is small enough to read in full, and it uses every part of the machine the book has built: the reset vector, the two-write address mailbox, a table of tiles, the palette, the NMI, the sprite gulp, the controller's shift register, and a pulse voice with a fade.
 
@@ -3521,207 +3779,191 @@ const demoTiles = [
 ];
 ```
 
-### A very small assembler
-
-Machine code is a list of bytes, and most of it can simply be typed in. The tedious part is addresses: a jump needs to know where its target ended up, and a branch needs the distance to it. This helper lets the listing name places instead. A string ending in a colon marks a place. A bare name becomes that place's two-byte address. A name after a tilde becomes the one-byte hop a branch needs. It walks the listing twice, because a place can be used before it is marked.
-
-```js
-function assemble(origin, listing) {
-  const places = {};
-  const bytes = [];
-  for (let pass = 0; pass < 2; pass++) {
-    bytes.length = 0;
-    for (const part of listing) {
-      const here = origin + bytes.length;
-      if (typeof part === "number") bytes.push(part);
-      else if (part.endsWith(":")) places[part.slice(0, -1)] = here;
-      else if (part.startsWith("~")) bytes.push((places[part.slice(1)] - (here + 1)) & 0xFF);
-      else bytes.push(places[part] & 0xFF, places[part] >> 8);
-    }
-  }
-  return { bytes, places };
-}
-```
-
 ### The program
 
-The game keeps five bytes of state at the bottom of memory: the ball's position at `$00` and `$01`, its direction at `$02` and `$03`, and the buttons at `$04`. Its copy of the sprite list lives at `$0200`.
+The game keeps five bytes of state at the bottom of memory: the ball's position, its direction, and the buttons. The listing gives them names first. Its copy of the sprite list lives at `$0200`.
 
-Each line is the bytes of one instruction, with the instruction written beside it the way a 6502 programmer would.
+The program is written in assembly language and handed to `assemble` from the last chapter, which turns it into bytes that start at address `$8000`.
 
 ```js
-const demoProgram = assemble(0x8000, [
-  "reset:",
-    0x78,                    // SEI            no interrupts while we set up
-    0xD8,                    // CLD
-    0xA2, 0xFF,              // LDX #$FF
-    0x9A,                    // TXS            the pile starts at the top
-  "warmUp1:",
-    0x2C, 0x02, 0x20,        // BIT $2002      wait for the picture chip: it needs
-    0x10, "~warmUp1",        // BPL warmUp1    two frames after power-on
-  "warmUp2:",
-    0x2C, 0x02, 0x20,        // BIT $2002
-    0x10, "~warmUp2",        // BPL warmUp2
+const demoProgram = assemble(`
+  ballX = $00
+  ballY = $01
+  goingX = $02
+  goingY = $03
+  pad = $04
 
-    0xA9, 0xFF,              // LDA #$FF       park all 64 sprites below the screen
-    0xA2, 0x00,              // LDX #$00
-  "hideSprites:",
-    0x9D, 0x00, 0x02,        // STA $0200,X
-    0xE8,                    // INX
-    0xD0, "~hideSprites",    // BNE hideSprites
+reset:
+  SEI                 ; no interrupts while we set up
+  CLD
+  LDX #$FF
+  TXS                 ; the pile starts at the top
+warmUp1:
+  BIT $2002           ; wait for the picture chip: it needs
+  BPL warmUp1         ; two frames after power-on
+warmUp2:
+  BIT $2002
+  BPL warmUp2
 
-    0xA9, 0x3F,              // LDA #$3F       point at the palette, $3F00
-    0x8D, 0x06, 0x20,        // STA $2006
-    0xA9, 0x00,              // LDA #$00
-    0x8D, 0x06, 0x20,        // STA $2006
-    0xA2, 0x00,              // LDX #$00
-  "copyPalette:",
-    0xBD, "palette",         // LDA palette,X
-    0x8D, 0x07, 0x20,        // STA $2007
-    0xE8,                    // INX
-    0xE0, 0x20,              // CPX #$20
-    0xD0, "~copyPalette",    // BNE copyPalette
+  LDA #$FF            ; park all 64 sprites below the screen
+  LDX #$00
+hideSprites:
+  STA $0200,X
+  INX
+  BNE hideSprites
 
-    0xA9, 0x20,              // LDA #$20       point at the first table, $2000
-    0x8D, 0x06, 0x20,        // STA $2006
-    0xA9, 0x00,              // LDA #$00
-    0x8D, 0x06, 0x20,        // STA $2006
-    0xA9, 0x01,              // LDA #$01       tile 1 is the brick
-    0xA0, 0x04,              // LDY #$04       4 × 240 = 960 tiles: one full screen
-  "nextQuarter:",
-    0xA2, 0xF0,              // LDX #$F0
-  "layBrick:",
-    0x8D, 0x07, 0x20,        // STA $2007
-    0xCA,                    // DEX
-    0xD0, "~layBrick",       // BNE layBrick
-    0x88,                    // DEY
-    0xD0, "~nextQuarter",    // BNE nextQuarter
+  LDA #$3F            ; point at the palette, $3F00
+  STA $2006
+  LDA #$00
+  STA $2006
+  LDX #$00
+copyPalette:
+  LDA palette,X
+  STA $2007
+  INX
+  CPX #$20
+  BNE copyPalette
 
-    0xA9, 0x80,              // LDA #$80       ball starts mid-screen
-    0x85, 0x00,              // STA $00
-    0x85, 0x01,              // STA $01
-    0xA9, 0x01,              // LDA #$01       moving right and down
-    0x85, 0x02,              // STA $02
-    0x85, 0x03,              // STA $03
-    0x8D, 0x15, 0x40,        // STA $4015      switch on the first pulse voice
+  LDA #$20            ; point at the first table, $2000
+  STA $2006
+  LDA #$00
+  STA $2006
+  LDA #$01            ; tile 1 is the brick
+  LDY #$04            ; 4 × 240 = 960 tiles: one full screen
+nextQuarter:
+  LDX #$F0
+layBrick:
+  STA $2007
+  DEX
+  BNE layBrick
+  DEY
+  BNE nextQuarter
 
-    0xA9, 0x00,              // LDA #$00       camera at the top left
-    0x8D, 0x05, 0x20,        // STA $2005
-    0x8D, 0x05, 0x20,        // STA $2005
-    0xA9, 0x1E,              // LDA #$1E       show background and sprites
-    0x8D, 0x01, 0x20,        // STA $2001
-    0xA9, 0x80,              // LDA #$80       ask for the NMI
-    0x8D, 0x00, 0x20,        // STA $2000
-  "forever:",
-    0x4C, "forever",         // JMP forever    everything else happens in the NMI
+  LDA #$80            ; ball starts mid-screen
+  STA ballX
+  STA ballY
+  LDA #$01            ; moving right and down
+  STA goingX
+  STA goingY
+  STA $4015           ; switch on the first pulse voice
 
-  "everyFrame:",
-    0xA5, 0x01,              // LDA $01        write the ball into the sprite list
-    0x8D, 0x00, 0x02,        // STA $0200        its Y
-    0xA9, 0x02,              // LDA #$02
-    0x8D, 0x01, 0x02,        // STA $0201        tile 2 is the ball
-    0xA9, 0x00,              // LDA #$00
-    0x8D, 0x02, 0x02,        // STA $0202        palette 0, no flips
-    0x8D, 0x03, 0x20,        // STA $2003
-    0xA5, 0x00,              // LDA $00
-    0x8D, 0x03, 0x02,        // STA $0203        its X
-    0xA9, 0x02,              // LDA #$02       gulp page 2 into the picture chip
-    0x8D, 0x14, 0x40,        // STA $4014
+  LDA #$00            ; camera at the top left
+  STA $2005
+  STA $2005
+  LDA #$1E            ; show background and sprites
+  STA $2001
+  LDA #$80            ; ask for the NMI
+  STA $2000
+forever:
+  JMP forever         ; everything else happens in the NMI
 
-    0xA9, 0x01,              // LDA #$01       photograph the buttons
-    0x8D, 0x16, 0x40,        // STA $4016
-    0xA9, 0x00,              // LDA #$00
-    0x8D, 0x16, 0x40,        // STA $4016
-    0xA2, 0x08,              // LDX #$08       read all eight
-  "readButton:",
-    0xAD, 0x16, 0x40,        // LDA $4016
-    0x4A,                    // LSR A          the button drops into carry
-    0x26, 0x04,              // ROL $04        and is rolled into $04
-    0xCA,                    // DEX
-    0xD0, "~readButton",     // BNE readButton
+everyFrame:
+  LDA ballY           ; write the ball into the sprite list
+  STA $0200           ; its Y
+  LDA #$02
+  STA $0201           ; tile 2 is the ball
+  LDA #$00
+  STA $0202           ; palette 0, no flips
+  STA $2003
+  LDA ballX
+  STA $0203           ; its X
+  LDA #$02            ; gulp page 2 into the picture chip
+  STA $4014
 
-    0xA5, 0x04,              // LDA $04        now: A B Sel Start Up Down Left Right
-    0x4A,                    // LSR A          Right?
-    0x90, "~notRight",       // BCC notRight
-    0xA2, 0x01,              // LDX #$01
-    0x86, 0x02,              // STX $02
-  "notRight:",
-    0x4A,                    // LSR A          Left?
-    0x90, "~notLeft",        // BCC notLeft
-    0xA2, 0xFF,              // LDX #$FF
-    0x86, 0x02,              // STX $02
-  "notLeft:",
-    0x4A,                    // LSR A          Down?
-    0x90, "~notDown",        // BCC notDown
-    0xA2, 0x01,              // LDX #$01
-    0x86, 0x03,              // STX $03
-  "notDown:",
-    0x4A,                    // LSR A          Up?
-    0x90, "~notUp",          // BCC notUp
-    0xA2, 0xFF,              // LDX #$FF
-    0x86, 0x03,              // STX $03
-  "notUp:",
-    0x24, 0x04,              // BIT $04        A is the top bit
-    0x10, "~notA",           // BPL notA
-    0x20, "beep",            // JSR beep
-  "notA:",
+  LDA #$01            ; photograph the buttons
+  STA $4016
+  LDA #$00
+  STA $4016
+  LDX #$08            ; read all eight
+readButton:
+  LDA $4016
+  LSR A               ; the button drops into carry
+  ROL pad             ; and is rolled into $04
+  DEX
+  BNE readButton
 
-    0xA5, 0x00,              // LDA $00        move sideways
-    0x18,                    // CLC
-    0x65, 0x02,              // ADC $02
-    0x85, 0x00,              // STA $00
-    0xC9, 0x08,              // CMP #$08       hit the left wall?
-    0xB0, "~notLeftWall",    // BCS notLeftWall
-    0xA2, 0x01,              // LDX #$01
-    0x86, 0x02,              // STX $02
-    0x20, "beep",            // JSR beep
-  "notLeftWall:",
-    0xA5, 0x00,              // LDA $00
-    0xC9, 0xF0,              // CMP #$F0       hit the right wall?
-    0x90, "~notRightWall",   // BCC notRightWall
-    0xA2, 0xFF,              // LDX #$FF
-    0x86, 0x02,              // STX $02
-    0x20, "beep",            // JSR beep
-  "notRightWall:",
+  LDA pad             ; now: A B Sel Start Up Down Left Right
+  LSR A               ; Right?
+  BCC notRight
+  LDX #$01
+  STX goingX
+notRight:
+  LSR A               ; Left?
+  BCC notLeft
+  LDX #$FF
+  STX goingX
+notLeft:
+  LSR A               ; Down?
+  BCC notDown
+  LDX #$01
+  STX goingY
+notDown:
+  LSR A               ; Up?
+  BCC notUp
+  LDX #$FF
+  STX goingY
+notUp:
+  BIT pad             ; A is the top bit
+  BPL notA
+  JSR beep
+notA:
 
-    0xA5, 0x01,              // LDA $01        move up or down
-    0x18,                    // CLC
-    0x65, 0x03,              // ADC $03
-    0x85, 0x01,              // STA $01
-    0xC9, 0x10,              // CMP #$10       hit the ceiling?
-    0xB0, "~notCeiling",     // BCS notCeiling
-    0xA2, 0x01,              // LDX #$01
-    0x86, 0x03,              // STX $03
-    0x20, "beep",            // JSR beep
-  "notCeiling:",
-    0xA5, 0x01,              // LDA $01
-    0xC9, 0xD8,              // CMP #$D8       hit the floor?
-    0x90, "~notFloor",       // BCC notFloor
-    0xA2, 0xFF,              // LDX #$FF
-    0x86, 0x03,              // STX $03
-    0x20, "beep",            // JSR beep
-  "notFloor:",
-    0x40,                    // RTI            done until the next frame
+  LDA ballX           ; move sideways
+  CLC
+  ADC goingX
+  STA ballX
+  CMP #$08            ; hit the left wall?
+  BCS notLeftWall
+  LDX #$01
+  STX goingX
+  JSR beep
+notLeftWall:
+  LDA ballX
+  CMP #$F0            ; hit the right wall?
+  BCC notRightWall
+  LDX #$FF
+  STX goingX
+  JSR beep
+notRightWall:
 
-  "beep:",
-    0xA9, 0x84,              // LDA #$84       half-on square wave, fading
-    0x8D, 0x00, 0x40,        // STA $4000
-    0xA9, 0xC9,              // LDA #$C9       period 201: about 554 Hz, a C sharp
-    0x8D, 0x02, 0x40,        // STA $4002
-    0xA9, 0x08,              // LDA #$08
-    0x8D, 0x03, 0x40,        // STA $4003      strike the note
-    0x60,                    // RTS
+  LDA ballY           ; move up or down
+  CLC
+  ADC goingY
+  STA ballY
+  CMP #$10            ; hit the ceiling?
+  BCS notCeiling
+  LDX #$01
+  STX goingY
+  JSR beep
+notCeiling:
+  LDA ballY
+  CMP #$D8            ; hit the floor?
+  BCC notFloor
+  LDX #$FF
+  STX goingY
+  JSR beep
+notFloor:
+  RTI                 ; done until the next frame
 
-  "palette:",
-    0x0F, 0x07, 0x17, 0x27,  // background: black, dark mortar, brick, a lit edge
-    0x0F, 0x0F, 0x0F, 0x0F,
-    0x0F, 0x0F, 0x0F, 0x0F,
-    0x0F, 0x0F, 0x0F, 0x0F,
-    0x0F, 0x30, 0x21, 0x11,  // sprites: white and two blues
-    0x0F, 0x0F, 0x0F, 0x0F,
-    0x0F, 0x0F, 0x0F, 0x0F,
-    0x0F, 0x0F, 0x0F, 0x0F,
-]);
+beep:
+  LDA #$84            ; half-on square wave, fading
+  STA $4000
+  LDA #$C9            ; period 201: about 554 Hz, a C sharp
+  STA $4002
+  LDA #$08
+  STA $4003           ; strike the note
+  RTS
+
+palette:
+  .byte $0F, $07, $17, $27   ; background: black, dark mortar, brick, a lit edge
+  .byte $0F, $0F, $0F, $0F
+  .byte $0F, $0F, $0F, $0F
+  .byte $0F, $0F, $0F, $0F
+  .byte $0F, $30, $21, $11   ; sprites: white and two blues
+  .byte $0F, $0F, $0F, $0F
+  .byte $0F, $0F, $0F, $0F
+  .byte $0F, $0F, $0F, $0F
+`, 0x8000);
 ```
 
 The shape is the shape of nearly every NES game. A reset routine sets the stage and then spins in a loop that does nothing. Sixty times a second the NMI arrives, and one step of the game happens: show the result of the last step, read the buttons, move things, return.
@@ -3759,6 +4001,832 @@ insertCartridge(demoCartridge());
 playing = true;
 ```
 
+## Appendix: a bigger cartridge
+
+The cartridge with the bouncing ball used the first half of this book. This one uses the second half. A paper plane flies over hills and water that go on for ever. The direction pad moves the plane, and holding A makes it fly faster. A bar at the top counts the distance. There is a tune.
+
+It is not much of a game. It is here because it does, in under six hundred lines of assembly, the four things that separate the games of 1989 from the games of 1985: it scrolls through a world bigger than the picture chip's tables, it holds part of the screen still while the rest moves, it is on a board that swaps banks and counts lines, and it plays music while it does the rest.
+
+### Three speeds on one screen
+
+The screen is three bands. The bar at the top does not move. The land under it slides to the left, one pixel a frame. The water at the bottom slides at twice that speed, so that it seems nearer.
+
+The picture chip has one camera. So the camera has to be moved twice during every picture: once where the bar ends and once where the water begins. This cartridge does the first with sprite zero and the second with board 4's line counter, so that the two ways can be read side by side.
+
+### The pictures
+
+```js
+const flightPictures = new Uint8Array(16384);
+
+function putTile(bank, number, rows) { flightPictures.set(drawTile(rows), bank * 1024 + number * 16); }
+function slid(rows, by) { return rows.map(row => row.slice(by) + row.slice(0, by)); }
+
+const waterTop  = ["11221122", "22222222", "23222322", "22322232", "23232323", "32323232", "23232323", "32323232"];
+const waterDeep = ["23232323", "32323232", "23232323", "32323232", "23232323", "32323232", "23232323", "32323232"];
+putTile(0, 0, waterTop);
+putTile(0, 1, waterDeep);
+putTile(4, 0, slid(waterTop, 2));
+putTile(4, 1, slid(waterDeep, 1));
+
+const scenery = [
+  ["........", "........", "........", "........", "........", "........", "........", "........"],   // $80 sky
+  ["........", "....1111", "..111111", ".1111111", "11111111", "11111111", ".1111111", "........"],   // $81 cloud, left end
+  ["...11...", ".111111.", "11111111", "11111111", "11111111", "11111111", "11111111", "........"],   // $82 cloud, middle
+  ["........", "1111....", "111111..", "1111111.", "11111111", "11111111", "1111111.", "........"],   // $83 cloud, right end
+  ["22222222", "22222222", "23223222", "33333333", "33233333", "33333333", "33333323", "33333333"],   // $84 grass
+  ["33333333", "33333323", "33333333", "32333333", "33333333", "33333233", "33333333", "33333333"],   // $85 earth
+  ["33333333", "33333333", "33333333", "33333333", "33333333", "33333333", "33333333", "33333333"],   // $86 the bank
+  ["22222222", "22222222", "22222222", "22222222", "22222222", "22222222", "22222222", "22222222"],   // $87 the status bar
+];
+scenery.forEach((rows, number) => putTile(2, number, rows));
+
+const letters = {
+  0: ".###. #...# #..## #.#.# ##..# #...# .###.", 1: "..#.. .##.. ..#.. ..#.. ..#.. ..#.. .###.",
+  2: ".###. #...# ....# ...#. ..#.. .#... #####", 3: "####. ....# ....# .###. ....# ....# ####.",
+  4: "...#. ..##. .#.#. #..#. ##### ...#. ...#.", 5: "##### #.... ####. ....# ....# #...# .###.",
+  6: ".###. #.... #.... ####. #...# #...# .###.", 7: "##### ....# ...#. ..#.. .#... .#... .#...",
+  8: ".###. #...# #...# .###. #...# #...# .###.", 9: ".###. #...# #...# .#### ....# ....# .###.",
+  D: "####. #...# #...# #...# #...# #...# ####.", I: ".###. ..#.. ..#.. ..#.. ..#.. ..#.. .###.",
+  S: ".#### #.... #.... .###. ....# ....# ####.", T: "##### ..#.. ..#.. ..#.. ..#.. ..#.. ..#..",
+  A: ".###. #...# #...# ##### #...# #...# #...#", N: "#...# ##..# #.#.# #..## #...# #...# #...#",
+  C: ".###. #...# #.... #.... #.... #...# .###.", E: "##### #.... #.... ####. #.... #.... #####",
+};
+const tileOf = {};
+Object.keys(letters).forEach((letter, n) => {
+  const ink = n < 10 ? "1" : "3";
+  const rows = letters[letter].split(" ").map(row => "2" + row.replace(/#/g, ink).replace(/\./g, "2") + "22");
+  putTile(2, 8 + n, ["22222222", ...rows]);
+  tileOf[letter] = 0x88 + n;
+});
+
+putTile(8, 0, ["11111111", "........", "........", "........", "........", "........", "........", "........"]);
+putTile(8, 1, ["........", "111.....", ".111111.", "..111111", "...22222", "....2222", ".....222", "......3."]);
+putTile(8, 2, ["........", "........", "........", "11111...", "22222211", "2211....", "1.......", "........"]);
+```
+
+The cartridge has 16K of pictures, twice what the picture chip can see, cut into sixteen banks of 1K. `putTile` puts a tile at a place in a bank. Board 4 then decides which banks show through which windows, and the program at the bottom of this chapter chooses these:
+
+| Tiles | What is there | Banks |
+|---|---|---|
+| `$00`–`$7F` of the background sheet | the water | 0 and 1, or 4 and 5 |
+| `$80`–`$FF` of the background sheet | sky, land, letters | 2 and 3 |
+| the sprite sheet | the plane | 8 to 11 |
+
+The water is drawn twice, the second time slid a little sideways. Every sixteen frames the program writes one number to the board, and the first half of the background sheet shows the other drawing. Every water tile on the screen changes at once, and nothing was written to the tables. This is how games on this board animate waterfalls, conveyor belts and flashing lights, at a cost of one write.
+
+The deep water is a checkerboard of two blues. There is a reason, and "What the television does to it" is where it shows.
+
+The letters are five pixels by seven, written with `#` for ink. The loop gives each one a black surround, puts it in the next free tile, and remembers in `tileOf` which tile that was.
+
+### A world too long to store
+
+```js
+const land = Array.from({ length: 256 }, (_, column) => {
+  const turn = column * Math.PI / 128;
+  const height = Math.round(5.5 + 3.5 * Math.sin(4 * turn) + 2 * Math.sin(11 * turn + 1));
+  const high = [0, 0, 0, 1, 2, 2, 3][column % 32 - 3] || 0;
+  const low = [0, 1, 2, 3][column % 64 - 39] || 0;
+  return height | (high << 4) | (low ? (low | 4) << 4 : 0);
+});
+
+function asBytes(numbers) {
+  const lines = [];
+  for (let n = 0; n < numbers.length; n += 16) lines.push("  .byte " + numbers.slice(n, n + 16).join(", "));
+  return lines.join("\n");
+}
+```
+
+The world is 256 columns of tiles, each column eight pixels wide. A column is one byte: the low four bits are the height of the hill there, and the high four say whether a piece of cloud floats above it and how high. The hills are two sine waves added together, worked out here by JavaScript so that the cartridge does not have to. `asBytes` turns a list of numbers into `.byte` lines for the assembler.
+
+The two tile tables side by side hold 64 columns, and 33 of them are on the screen at any moment. So the world cannot be drawn once and scrolled across. It has to be drawn *while* it scrolls: each time the picture has slid a full column to the left, the program draws one new column of scenery into the tables, just beyond the right-hand edge of the picture, on top of a column that slid off the left-hand edge long ago. "The eight mailboxes" mentioned that `$2007` can step down a column where it usually steps along a row. This is what that is for.
+
+### The tune
+
+```js
+const scale = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+const periods = [0, ...Array.from({ length: 37 }, (_, n) => Math.round(1789773 / (16 * 130.81 * 2 ** (n / 12))) - 1)];
+
+function tune(notes) {
+  const lines = notes.split(" ").map(note => {
+    const [name, length] = note.split(":");
+    const number = name === "-" ? 0 : 1 + scale.indexOf(name.slice(0, -1)) + 12 * (name.slice(-1) - 3);
+    return "  .byte " + number + ", " + length * 12;
+  });
+  return lines.join("\n") + "\n  .byte $FF";
+}
+
+const flightMusic = assemble(`
+periods:
+  .word ${periods.join(", ")}
+melody:
+${tune("E5:2 G5:2 A5:2 G5:2 E5:2 D5:2 C5:4 D5:2 E5:2 G5:2 E5:2 D5:6 -:2 " +
+       "E5:2 G5:2 A5:2 C6:2 B5:2 A5:2 G5:4 A5:2 G5:2 E5:2 D5:2 C5:6 -:2")}
+bass:
+${tune("C4:4 G4:4 A3:4 E4:4 F3:4 C4:4 G3:4 D4:4 C4:4 G4:4 A3:4 E4:4 F3:4 G3:4 C4:6 -:2")}
+`, 0x8000);
+
+const flightLand = assemble(`
+land:
+${asBytes(land)}
+`, 0x8000);
+```
+
+A note is a name and a length, like `E5:2`, and a dash is a rest. `tune` turns each into two bytes: a number for the pitch, counted in semitones from the C below middle C, and a length in frames. Twelve frames is a fifth of a second, which makes it a brisk tune.
+
+The sound chip does not know about notes. It wants a period, and `periods` is the table that turns one into the other: the processor's clock, divided by sixteen times the frequency of the note, less one. Each semitone up multiplies the frequency by the twelfth root of two.
+
+Both the music and the landscape are assembled to sit at `$8000`. They cannot both be there at once. That is the point: they are in different banks, and the program swaps in the one it needs.
+
+### Setting the stage
+
+The program comes in five pieces. This is the first: the names of things, and what happens once when the power comes on.
+
+```js
+const flightStart = `
+  scroll = $00          ; how far the world has slid, low eight bits
+  table = $01           ; and the ninth bit: which table the left edge is in
+  column = $02          ; the world column at the left edge
+  old = $03
+  pad = $04
+  planeX = $05
+  planeY = $06
+  pending = $07         ; is there a column waiting to be drawn?
+  target = $08          ; which column of the tables it goes in
+  shape = $09
+  top = $0A
+  frames = $0B
+  waterScroll = $0C
+  waterTable = $0D
+  note = $0E
+  drawing = $0F
+  distance = $10        ; four decimal digits, ones first
+  tune = $14            ; two pointers into the music
+  wait = $18            ; frames until each voice's next note
+  buffer = $0300        ; one column of tiles, rows 4 to 29
+
+  sky = $80
+  grass = $84
+  earth = $85
+  bank = $86
+  bar = $87
+  zero = $88
+  normal = %10001000    ; control byte: NMI on, sprites from the second sheet
+  downward = %10001100  ; the same, with $2007 stepping down a column
+  waterLine = 186       ; the line the board is asked to interrupt on
+
+reset:
+  SEI
+  CLD
+  LDX #$FF
+  TXS
+  LDA #$40
+  STA $4017             ; the metronome keeps its interrupt to itself
+  LDA #0
+  STA $2000
+  STA $2001
+  STA $E000             ; the board's line counter is off
+  STA $A000             ; vertical wiring: two tables side by side
+  TAX
+clear:
+  STA $00,X
+  INX
+  BNE clear
+warmUp1:
+  BIT $2002
+  BPL warmUp1
+warmUp2:
+  BIT $2002
+  BPL warmUp2
+
+  LDX #5                ; six registers choose the pictures
+pictures:
+  STX $8000
+  LDA sheets,X
+  STA $8001
+  DEX
+  BPL pictures
+
+  LDA #$3F              ; the palette
+  STA $2006
+  LDA #$00
+  STA $2006
+  TAX
+colours:
+  LDA palette,X
+  STA $2007
+  INX
+  CPX #32
+  BNE colours
+
+  LDA #$F0              ; every sprite below the screen
+  LDX #0
+hide:
+  STA $0200,X
+  INX
+  BNE hide
+
+  LDA #$20              ; the status bar: four rows of solid tiles,
+  JSR layBar            ; at the top of both tables
+  LDA #$24
+  JSR layBar
+  LDA #$20              ; and a word on its second row
+  STA $2006
+  LDA #$42
+  STA $2006
+word:
+  LDA title,X
+  STA $2007
+  INX
+  CPX #8
+  BNE word
+
+  LDA #$23              ; which palette each part of the screen uses,
+  JSR paint             ; for both tables
+  LDA #$27
+  JSR paint
+
+  LDA #%00000100        ; step down a column, and no NMI yet
+  STA $2000
+first:                  ; draw the first 64 columns of the world
+  LDA drawing
+  JSR buildColumn
+  JSR flushColumn
+  INC drawing
+  LDA drawing
+  CMP #64
+  BNE first
+
+  LDA #30               ; sprite zero, hidden behind the bottom edge of the bar
+  STA $0200
+  LDA #0
+  STA $0201
+  LDA #%00100000
+  STA $0202
+  LDA #16
+  STA $0203
+  LDA #$40
+  STA planeX
+  LDA #$60
+  STA planeY
+
+  LDA #%00000101        ; first pulse voice and the triangle
+  STA $4015
+  LDA #$08
+  STA $4001
+  LDX #3
+voices:
+  LDA start,X
+  STA tune,X
+  DEX
+  BPL voices
+  LDA #1
+  STA wait
+  STA wait+2
+
+  LDA #normal
+  STA $2000
+  CLI
+forever:
+  JMP forever
+
+layBar:
+  STA $2006
+  LDA #$00
+  STA $2006
+  LDA #bar
+  LDX #128
+solid:
+  STA $2007
+  DEX
+  BNE solid
+  RTS
+
+paint:
+  STA $2006
+  LDA #$C0
+  STA $2006
+  LDX #0
+painting:
+  LDA areas,X
+  STA $2007
+  INX
+  CPX #64
+  BNE painting
+  RTS
+`;
+```
+
+Most of this is the ball cartridge's opening again: wait for the picture chip, load the palette, fill the tables. Four things are new.
+
+The board is told which pictures to show, with six pairs of writes. The first write of each pair chooses a register and the second gives it a bank.
+
+The whole world's first 64 columns are drawn by calling the two routines that will later draw one column at a time. While that happens the NMI must stay off, because the NMI routine is going to assume the stage is set. That is why the control byte here is written out by hand and `downward` is not used.
+
+Sprite zero is put where the next section needs it: with its one solid row on the last line of the bar, and marked to go behind the background so that nobody sees it.
+
+And the last instruction before the loop is `CLI`. The ball cartridge never allowed interrupts, because it had only the NMI, which does not ask. This one wants to hear from the board.
+
+### Sixty times a second
+
+```js
+const flightFrame = `
+; ---- sixty times a second
+
+everyFrame:
+  PHA
+  TXA
+  PHA
+  TYA
+  PHA
+
+  LDA #0                ; the sprite list
+  STA $2003
+  LDA #$02
+  STA $4014
+
+  LDA pending           ; a new column of scenery, if one is waiting
+  BEQ noColumn
+  LDA #downward
+  STA $2000
+  JSR flushColumn
+  LDA #0
+  STA pending
+noColumn:
+  LDA #normal
+  STA $2000
+  LDA #$20              ; the distance, on the status bar
+  STA $2006
+  LDA #$4B
+  STA $2006
+  LDX #3
+digit:
+  LDA distance,X
+  CLC
+  ADC #zero
+  STA $2007
+  DEX
+  BPL digit
+
+  LDA #%00011110        ; picture on
+  STA $2001
+  LDA #0                ; camera at the top left of the first table,
+  STA $2005             ; where the status bar is
+  STA $2005
+  LDA #normal
+  STA $2000
+
+  LDA #waterLine        ; ask the board for an interrupt above the water
+  STA $C000
+  STA $C001
+  STA $E000
+  STA $E001
+
+  INC frames            ; every sixteen frames, the other drawing of the water
+  LDA frames
+  AND #%00010000
+  LSR
+  LSR
+  TAX
+  LDA #0
+  STA $8000
+  STX $8001
+
+waitForClear:           ; sprite zero: first wait for last frame's hit to be forgotten,
+  BIT $2002
+  BVS waitForClear
+waitForHit:             ; then for this frame's
+  BIT $2002
+  BVC waitForHit
+  LDA scroll            ; the beam is at the bottom of the bar. Slide the world.
+  STA $2005
+  STA $2005
+  LDA table
+  ORA #normal
+  STA $2000
+  CLI                   ; from here the board may interrupt
+
+  JSR readPad
+  JSR fly
+  JSR travel
+  JSR music
+  JSR showPlane
+
+  PLA
+  TAY
+  PLA
+  TAX
+  PLA
+  RTI
+
+; ---- when the board's counter runs out
+
+atTheWater:
+  PHA
+  STA $E000             ; thank you, that will do
+  LDA waterScroll       ; the water slides twice as fast as the land
+  STA $2005
+  STA $2005
+  LDA waterTable
+  ORA #normal
+  STA $2000
+  PLA
+  RTI
+`;
+```
+
+The NMI routine has the vertical blank to change the picture in, and it does that first: the sprite list, a new column of scenery if one is waiting, and the four digits of the distance. Then it puts the camera at the top left of the first table, where the bar is.
+
+Now the first split. The routine has to move the camera when the beam reaches the bottom of the bar, and it has no way to know when that is. So it waits, as "Why sprite zero matters" described, going round a loop that reads the status byte. There are two loops because the bit from the *last* frame's hit is still up when the routine starts, and stays up until the chip clears it at the top of the new picture.
+
+When the bit comes on, the beam is on the last line of the bar. Two writes move the camera, and they do not take hold at the same moment. "Counting dots" said the sideways part of the camera is copied at dot 257. The few pixels' worth of position that live in `fineX` are not copied at all. They change at once, in the middle of the line. On most lines that would show as a tear. Here the line is solid black from edge to edge, and a solid line looks the same wherever it is slid to.
+
+The second split is the board's. Four writes arm its counter: count this many lines from the top, then interrupt. The line asked for is 186, which is in the band of plain dark green between the land and the water, and that band is plain for the same reason the bottom of the bar is. Look for a flat strip above a status bar or below a horizon in any game for this console. It is usually hiding a seam.
+
+When the counter runs out the processor is sent to `atTheWater`, wherever it was. That routine is eight instructions. It tells the board to stop asking, moves the camera to where the water should be, and returns.
+
+Compare the two. Waiting for sprite zero costs the processor everything from the NMI to line 31 of the picture, which is a fifth of every frame spent going round a loop. The board's interrupt costs eight instructions. And it could be asked for at any line, where sprite zero can be hit only once. That difference is what a board 4 cartridge's extra chip was for.
+
+### The game
+
+```js
+const flightGame = `
+; ---- the game
+
+readPad:
+  LDA #1
+  STA $4016
+  LSR
+  STA $4016
+  LDX #8
+button:
+  LDA $4016
+  LSR
+  ROL pad               ; A B Select Start Up Down Left Right
+  DEX
+  BNE button
+  RTS
+
+fly:
+  LDA pad
+  AND #%00001000
+  BEQ notUp
+  LDA planeY
+  CMP #42
+  BCC notUp
+  DEC planeY
+  DEC planeY
+notUp:
+  LDA pad
+  AND #%00000100
+  BEQ notDown
+  LDA planeY
+  CMP #168
+  BCS notDown
+  INC planeY
+  INC planeY
+notDown:
+  LDA pad
+  AND #%00000010
+  BEQ notLeft
+  LDA planeX
+  CMP #10
+  BCC notLeft
+  DEC planeX
+  DEC planeX
+notLeft:
+  LDA pad
+  AND #%00000001
+  BEQ notRight
+  LDA planeX
+  CMP #224
+  BCS notRight
+  INC planeX
+  INC planeX
+notRight:
+  RTS
+
+travel:
+  LDA scroll
+  STA old
+  LDX #1                ; one pixel a frame,
+  BIT pad
+  BPL onward
+  INX                   ; or two while A is held
+onward:
+  INC scroll
+  BNE sameTable
+  LDA table
+  EOR #1
+  STA table
+sameTable:
+  DEX
+  BNE onward
+
+  LDA scroll            ; the water is at twice the land's position
+  ASL
+  STA waterScroll
+  LDA #0
+  ROL
+  STA waterTable
+
+  LDA scroll            ; have we crossed into a new column of tiles?
+  EOR old
+  AND #%00001000
+  BEQ sameColumn
+  INC column
+  LDX #0                ; one more on the distance
+count:
+  INC distance,X
+  LDA distance,X
+  CMP #10
+  BNE counted
+  LDA #0
+  STA distance,X
+  INX
+  CPX #4
+  BNE count
+counted:
+  LDA column            ; and get the column 32 ahead ready to be drawn
+  CLC
+  ADC #32
+  JSR buildColumn
+  LDA #1
+  STA pending
+sameColumn:
+  RTS
+
+buildColumn:            ; world column A, into the buffer
+  PHA
+  AND #63
+  STA target
+  LDA #6                ; the landscape lives in program bank 1
+  STA $8000
+  LDA #1
+  STA $8001
+  PLA
+  TAX
+  LDA land,X
+  STA shape
+  AND #%00001111        ; how high the hill is here
+  STA top
+  LDA #18
+  SEC
+  SBC top
+  STA top
+
+  LDY #0
+  LDA #sky
+skyward:
+  CPY top
+  BCS landed
+  STA buffer,Y
+  INY
+  BNE skyward
+landed:
+  LDA #grass
+  STA buffer,Y
+  INY
+  LDA #earth
+under:
+  CPY #19
+  BCS shore
+  STA buffer,Y
+  INY
+  BNE under
+shore:
+  LDA #bank
+  STA buffer+19
+  LDA #0                ; tile 0 is the top of the water
+  STA buffer+20
+  LDA #1                ; tile 1 is the rest of it
+  LDY #21
+deep:
+  STA buffer,Y
+  INY
+  CPY #26
+  BNE deep
+
+  LDA shape             ; a piece of cloud?
+  LSR
+  LSR
+  LSR
+  LSR
+  TAX
+  AND #%00000011
+  BEQ noCloud
+  ORA #sky
+  LDY #1
+  CPX #4
+  BCC highCloud
+  LDY #4
+highCloud:
+  STA buffer,Y
+noCloud:
+  RTS
+
+flushColumn:            ; the buffer, into the tables at column "target"
+  LDA target
+  CMP #32
+  BCC firstTable
+  AND #31
+  ORA #$80
+  TAX
+  LDA #$24
+  BNE send
+firstTable:
+  ORA #$80
+  TAX
+  LDA #$20
+send:
+  STA $2006
+  STX $2006
+  LDX #0
+sending:
+  LDA buffer,X
+  STA $2007
+  INX
+  CPX #26
+  BNE sending
+  RTS
+
+showPlane:
+  LDA planeY
+  STA $0204
+  STA $0208
+  LDA #1
+  STA $0205
+  STA $0206
+  STA $020A
+  LDA #2
+  STA $0209
+  LDA planeX
+  STA $0207
+  CLC
+  ADC #8
+  STA $020B
+  RTS
+`;
+```
+
+`travel` slides the world. The position is nine bits: eight in `scroll` and the ninth, which says which of the two tables is at the left edge, in `table`. The water's position is the same number doubled.
+
+A new column is needed whenever the position crosses a multiple of eight. The test looks at one bit, the bit worth eight, before and after the move. If it has changed, a boundary was crossed, whether the step was one pixel or two.
+
+`buildColumn` is where the cartridge earns its board. The landscape is not in the part of the program that is always visible. Two writes to the board bring it in at `$8000`, and one read takes the byte for this column. The rest of the routine turns that byte into 26 tiles in a buffer: sky down to the top of the hill, a tile of grass, earth below it, the bank, and the water.
+
+The buffer is filled now, while the picture is being drawn, and waits. `flushColumn` sends it to the tables during the next vertical blank, when it is safe to. That routine's only difficulty is working out the address. Columns 0 to 31 are in the first table and 32 to 63 are in the second, and in both the column starts on row 4, under the bar.
+
+### The music
+
+```js
+const flightSong = `
+; ---- the music
+
+music:
+  LDA #6                ; the tune lives in program bank 0
+  STA $8000
+  LDA #0
+  STA $8001
+  LDX #0                ; the melody, on the first pulse voice
+  JSR voice
+  LDX #2                ; the bass, on the triangle
+
+voice:
+  DEC wait,X
+  BNE resting
+nextNote:
+  LDA (tune,X)
+  CMP #$FF              ; the end of the tune: go round again
+  BNE play
+  LDA start,X
+  STA tune,X
+  LDA start+1,X
+  STA tune+1,X
+  JMP nextNote
+play:
+  STA note
+  JSR along
+  LDA (tune,X)
+  STA wait,X
+  JSR along
+  TXA                   ; the pulse's mailboxes start at $4000
+  ASL                   ; and the triangle's at $4008
+  ASL
+  TAY
+  LDA note
+  BNE strike
+  LDA hush,X
+  STA $4000,Y
+resting:
+  RTS
+strike:
+  LDA sound,X
+  STA $4000,Y
+  LDA note
+  ASL
+  TAX
+  LDA periods,X
+  STA $4002,Y
+  LDA periods+1,X
+  ORA #%00001000
+  STA $4003,Y
+  RTS
+
+along:
+  INC tune,X
+  BNE alongDone
+  INC tune+1,X
+alongDone:
+  RTS
+`;
+```
+
+The music routine runs once a frame. Each voice has a countdown, and when it reaches zero the voice reads its next two bytes and plays them.
+
+One routine serves both voices, and the X register says which. With X at 0 it works on the melody and the first pulse voice. With X at 2 it works on the bass and the triangle. This is the job the addressing mode written `(tune,X)` was made for: X picks which of several pointers kept in the zero page to follow. It is the rarest mode in most programs and exactly right here.
+
+The mailboxes take a second trick. The pulse voice's four are at `$4000` and the triangle's at `$4008`, eight apart. X is 0 or 2, so four times X is the distance to add, and that goes in Y.
+
+The pulse plays each note with a fade, so it sounds plucked. The triangle cannot fade, and is told to hold its note until a rest says stop.
+
+### Tables, and the file
+
+```js
+const flightTables = `
+; ---- tables
+
+start:
+  .word melody, bass
+sound:
+  .byte $86, 0, $FF     ; a pulse that fades; a triangle that holds
+hush:
+  .byte $30, 0, $80
+sheets:
+  .byte 0, 2, 8, 9, 10, 11
+title:
+  .byte ${[..."DISTANCE"].map(letter => tileOf[letter]).join(", ")}
+palette:
+  .byte $21, $30, $2A, $1A   ; sky: cloud white and two greens
+  .byte $21, $30, $11, $01   ; water: foam and two blues
+  .byte $21, $0F, $0F, $0F
+  .byte $21, $30, $0F, $28   ; the bar: white, black, yellow
+  .byte $21, $0F, $0F, $0F   ; sprite zero, which nobody sees
+  .byte $21, $30, $10, $16   ; the plane: white, grey, a red tail
+  .byte $21, $0F, $0F, $0F
+  .byte $21, $0F, $0F, $0F
+areas:
+${asBytes([...Array(8).fill(0xFF), ...Array(40).fill(0), ...Array(16).fill(0x55)])}
+`;
+
+const flightProgram = assemble([flightStart, flightFrame, flightGame, flightSong, flightTables].join("\n"), 0xE000,
+                                { ...flightMusic.places, ...flightLand.places });
+```
+
+The last piece is data, and then the five pieces are joined and assembled to sit at `$E000`. That is the top 8K of the processor's address space, the only part of a board 4 cartridge that is certain to be showing when the power comes on. The names from the music and the landscape are passed in, so that `LDA land,X` knows where `land` is.
+
+`areas` is the 64 colour bytes that end each table: the bar's palette for the top four rows, the water's for the bottom six, and the sky's between.
+
+```js
+function flightCartridge() {
+  const file = new Uint8Array(16 + 32768 + 16384);
+  file.set([0x4E, 0x45, 0x53, 0x1A, 2, 2, 0x40, 0]);       // "NES", 32K of program, 16K of pictures, board 4
+  file.set(flightMusic.bytes, 16);
+  file.set(flightLand.bytes, 16 + 8192);
+  file.set(flightProgram.bytes, 16 + 24576);
+
+  const { everyFrame, reset, atTheWater } = flightProgram.places;
+  [everyFrame, reset, atTheWater].forEach((address, n) => {
+    file[16 + 0x7FFA + n * 2] = address & 0xFF;
+    file[16 + 0x7FFA + n * 2 + 1] = address >> 8;
+  });
+
+  file.set(flightPictures, 16 + 32768);
+  return file;
+}
+```
+
+The file is 32K of program in four banks. The music is in the first, the landscape in the second, the third is empty, and the program is in the last with the three interrupt addresses at its end. A real game would have filled the other 24K with levels. Byte 6 of the header says board 4.
+
+### Into the slot
+
+The page has a button that swaps between the two cartridges.
+
+```js host
+const swap = document.getElementById("swap");
+let flying = false;
+
+swap.addEventListener("click", () => {
+  flying = !flying;
+  insertCartridge(flying ? flightCartridge() : demoCartridge());
+  forgetMoments();
+  swap.textContent = flying ? "First cartridge" : "Second cartridge";
+  note.textContent = flying ? "Playing the second cartridge: arrows fly, X is faster" : "Playing the cartridge built in the appendix";
+  canvas.focus();
+});
+```
+
+Open "Looking inside" while the plane is flying and all of this can be watched. The tables show the two screens side by side, with new columns of scenery appearing ahead of the picture as it slides. The red box is drawn where the camera was left when the picture ended, which is the water's position, so it runs on ahead of the land at twice the speed. The sheets show the water flicking between its two drawings.
+
 ## How we know it works
 
 A book can read well and be wrong on every page. A program cannot hide that way: it runs or it does not. So the claims this book makes about the machine are checked by running it, and the checks are part of the book. Blocks marked *test* are left out of the emulator and out of this page's script. The weaver collects them into a third file, and one command runs them all.
@@ -3772,7 +4840,7 @@ First the tests need a way in. This is the last block of the machine. Where ther
 ```js
 if (typeof module !== "undefined") module.exports = {
   insertCartridge, pressReset, runFrame, step, hold, read, write, runSound, runPictureChip, chooseRegion,
-  batteryMemory, freeze, thaw, describe, demoCartridge,
+  batteryMemory, freeze, thaw, describe, assemble, drawTile, demoCartridge, flightCartridge, television, sent, startOfWave,
   cpu, ppu, beam, gun, memory, screen, samples, instructions, tints,
   getBoard: () => board,
 };
@@ -4250,6 +5318,86 @@ check("a frozen moment thaws into the same future", () => {
 });
 ```
 
+The assembler is checked against the disassembler, since each undoes the other. Every opcode the machine knows is written out as bytes, read back as words, and assembled again. The words must survive the round trip, and for the official instructions so must the bytes.
+
+```js test
+check("the assembler and the disassembler undo each other", () => {
+  const nes = freshMachine();
+  let sameBytes = 0;
+  for (let opcode = 0; opcode < 256; opcode++) {
+    if (!nes.instructions[opcode]) continue;
+    nes.memory.set([opcode, 0x34, 0x12], 0x300);
+    const { text, length } = nes.describe(0x300);
+    const { bytes } = nes.assemble(text, 0x300);
+    nes.memory.set(bytes, 0x300);
+    assert.strictEqual(nes.describe(0x300).text, text, "opcode " + opcode.toString(16));
+    if (bytes[0] === opcode) { sameBytes++; assert.deepStrictEqual(bytes, [opcode, 0x34, 0x12].slice(0, length)); }
+  }
+  assert.ok(sameBytes >= 151, "only " + sameBytes + " opcodes came back as themselves");
+
+  const { bytes, places } = nes.assemble("near = $10\n LDA near\n LDA far\n LDA #>far\nfar: .word far+1", 0xC000);
+  assert.deepStrictEqual(bytes, [0xA5, 0x10, 0xAD, 0x07, 0xC0, 0xA9, 0xC0, 0x08, 0xC0]);
+  assert.strictEqual(places.far, 0xC007);
+  assert.throws(() => nes.assemble(" JMP nowhere", 0x8000), /nowhere/);
+  assert.throws(() => nes.assemble(" BNE far\n" + " NOP\n".repeat(200) + "far:", 0x8000), /too far/);
+});
+```
+
+The second cartridge is judged by its picture. From one frame to the next the bar must not move, the land must move one pixel, and the water two. That is both splits working. Then the distance must count columns, A must double the speed, and there must be music.
+
+```js test
+check("the second cartridge slides its land and water at two speeds under a bar that stays", () => {
+  const nes = freshMachine();
+  nes.insertCartridge(nes.flightCartridge());
+  for (let frame = 0; frame < 25; frame++) nes.runFrame();          // well clear of the water changing its drawing
+  const before = nes.screen.slice();
+  nes.runFrame();
+
+  const slidBy = (y, by) => { for (let x = 8; x < 240; x++) if (nes.screen[y * 256 + x] !== before[y * 256 + x + by]) return false; return true; };
+  assert.ok(slidBy(20, 0), "the bar moved");
+  assert.ok(slidBy(145, 1) && !slidBy(145, 0), "the land should slide one pixel a frame");
+  assert.ok(slidBy(192, 2) && !slidBy(192, 0), "the water should slide two");
+  assert.ok(slidBy(188, 0) && slidBy(31, 0), "the seams should be hidden in flat strips");
+
+  assert.strictEqual(nes.getBoard().mirroring, "vertical");
+  const scrolled = nes.memory[0x00];
+  assert.strictEqual(nes.memory[0x10], scrolled >> 3, "the distance counts columns");
+  nes.hold("a", true);
+  for (let frame = 0; frame < 10; frame++) nes.runFrame();
+  assert.strictEqual(nes.memory[0x00], scrolled + 20, "holding A should double the speed");
+
+  nes.samples.length = 0;
+  for (let frame = 0; frame < 30; frame++) nes.runFrame();
+  assert.ok(Math.max(...nes.samples) - Math.min(...nes.samples) > 0.05, "there should be a tune");
+});
+```
+
+The television has one property that can be stated exactly: a flat colour must come out as the colour in the table. And one that can only be stated roughly: a checkerboard must come out flatter than it went in.
+
+```js test
+check("the television leaves a flat colour alone and melts a checkerboard", () => {
+  const nes = freshMachine();
+  const picture = new Uint32Array(256 * 240);
+  const channels = colour => [colour & 0xFF, (colour >> 8) & 0xFF, (colour >> 16) & 0xFF];
+
+  for (const [tint, number] of [[0, 0x16], [0, 0x2A], [0, 0x30], [3, 0x11], [7, 0x27]]) {
+    nes.sent.fill(tint * 64 + number);
+    nes.startOfWave.forEach((_, y) => { nes.startOfWave[y] = (y * 4) % 12; });
+    nes.television(picture);
+    const wanted = channels(nes.tints[tint][number]);
+    for (const at of [10 * 256 + 100, 100 * 256 + 20, 239 * 256 + 230])
+      channels(picture[at]).forEach((value, n) => assert.ok(Math.abs(value - wanted[n]) <= 1, "colour " + number + " came out wrong"));
+  }
+
+  const spread = values => Math.max(...values) - Math.min(...values);
+  for (let at = 0; at < nes.sent.length; at++) nes.sent[at] = ((at & 1) ^ ((at >> 8) & 1)) ? 0x11 : 0x01;
+  nes.television(picture);
+  const row = Array.from(picture.subarray(100 * 256 + 20, 100 * 256 + 230), colour => channels(colour)[2]);
+  const clean = spread([channels(nes.tints[0][0x11])[2], channels(nes.tints[0][0x01])[2]]);
+  assert.ok(spread(row) < clean * 0.75, "the checkerboard should blur: " + spread(row) + " against " + clean);
+});
+```
+
 ### What the community's cartridges say
 
 The oldest and bluntest check is `nestest`. It comes with a log made on real hardware: the program counter, every register, the flags and the cycle count, written down before each of 8,991 instructions. We run the same program and compare line by line. The first 5,003 lines use only official instructions; the rest work through the unofficial ones.
@@ -4453,10 +5601,10 @@ A reader who wants to keep going should know exactly where the edges are. Where 
 - **The rest of four boards.** Board 5 has no sound and cannot split the screen sideways. Board 69 plays tones without noise or envelopes. Boards 24 and 26 ignore the less common ways of arranging their picture banks. Board 4 is the commoner of two versions of its chip. None of the four boards from "Sound on the cartridge" and "The biggest board" has been checked against a real game.
 - **Other boards.** Fifteen kinds of cartridge are built. There were over two hundred, among them two more with sound chips, one of which is a small FM synthesiser.
 - **Other things to plug in.** Two controllers and a light gun are all there is: no four-player adapter, no paddle, no keyboard, no disk drive.
-- **The television's blur.** Every pixel is a clean square. A real set smears neighbouring dots into each other along the line, and some games draw patterns that depend on it.
+- **A better television.** "What the television does to it" plays a plain set with the simplest filter, at one colour for each pixel, and uses the American signal for both consoles.
 - **Keeping a moment.** Saved moments and the rewind pile are lost when the page is closed.
 
-Each of these is a self-contained piece of work, and the structure of the book shows where it would go. The biggest is the second: making `composeLine` step the camera tile by tile as the beam moves, which is the last step from this picture chip to an exact one. The most rewarding is probably the blur.
+Each of these is a self-contained piece of work, and the structure of the book shows where it would go. The biggest is the second: making `composeLine` step the camera tile by tile as the beam moves, which is the last step from this picture chip to an exact one.
 
 ## Colophon
 

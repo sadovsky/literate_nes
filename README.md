@@ -26,7 +26,7 @@ on the screen and never leave the browser.
 
 ## What the machine does
 
-About sixteen hundred lines of JavaScript:
+About fifteen hundred lines of JavaScript, not counting the two cartridges:
 
 - the 6502 with all of its instructions, official and unofficial, and interrupts decided on the
   last cycle of each instruction, as the chip does
@@ -38,10 +38,13 @@ About sixteen hundred lines of JavaScript:
 - fifteen boards: 0, 1, 2, 3, 4, 5, 7, 9, 11, 24, 26, 34, 66, 69 and 71 (NROM, MMC1, UxROM,
   CNROM, MMC3, MMC5, AxROM, MMC2, Color Dreams, VRC6 twice, BNROM, GxROM, Sunsoft FME-7/5B,
   Camerica), three of them with sound of their own
-- colours worked out from the television signal, with the tint and grey bits
+- colours worked out from the television signal, with the tint and grey bits, and a television
+  that blurs and fringes them the way a composite set does
 - battery saves, kept in the browser between visits
 - saved moments and rewind
 - a disassembler and views of the tile sheets, the tile tables and the palette
+- an assembler, and two cartridges written with it: a bouncing ball on board 0, and a scrolling
+  flight on board 4 with a sprite-zero split, a line-counter split, bank switching and a tune
 - the American and the European console: 60 Hz and 50 Hz
 
 "What this book leaves out" is the honest list of the rest.
@@ -74,12 +77,13 @@ down" adds a hundred opcodes without touching `step`.
 ## Tests
 
 The tests are in the book, in the chapter "How we know it works", and `npm test` runs them with
-Node's own test runner: 111 of them.
+Node's own test runner: 114 of them.
 
 Without any downloads they check that the book weaves, that the appendix cartridge draws, moves,
 beeps and steers, the colours, the frame length of both consoles, every board against cartridges
-the tests build for themselves, battery memory, the light gun, freezing and thawing, and the
-disassembler.
+the tests build for themselves, battery memory, the light gun, freezing and thawing, the
+disassembler and the assembler against each other, the second cartridge's two splits, and the
+television.
 
 With the community's test cartridges (`npm run roms`) they check the claims the book makes about
 exactness: `nestest` line by line, blargg's instruction, timing and interrupt cartridges, the
@@ -103,7 +107,7 @@ that is the cue to move the line and update the prose.
 | How the fifth voice steals cycles | `sprdma_and_dmc_dma` |
 | The other version of board 4's chip | `mmc3_test_2` 6 |
 
-Without a test waiting: stepping the camera tile by tile inside a line, the television's blur,
+Without a test waiting: stepping the camera tile by tile inside a line, a better television,
 board 5's sound and split screen, and running the four newest boards against real games.
 
 ## Credits

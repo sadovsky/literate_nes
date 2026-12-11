@@ -55,8 +55,11 @@ for (let i = 0; i < source.length; ) {
 const labels = {};
 let sectionNumber = 0, chapterNumber = 0;
 const chapters = [];
+let inAppendix = false;
 for (const block of blocks) {
+  if (block.type === "heading" && block.level === 2) inAppendix = block.text.startsWith("Appendix");
   if (block.type === "code" && block.language === "js") {
+    block.cartridge = inAppendix;                        // the cartridges are not counted as part of the machine
     block.number = ++sectionNumber;
     if (block.label) labels[block.label] = block.number;
   }
@@ -109,7 +112,19 @@ function inline(text) {
 }
 
 const keywords = new Set("const let var function return if else for while of in new throw try catch async await switch case break continue typeof".split(" "));
+function highlightAssembly(text) {
+  return text.split("\n").map(row => {
+    const [, words, note] = /^([^;]*)(;.*)?$/.exec(row);
+    const shown = escape(words).replace(/(\$[0-9A-Fa-f]+\b|%[01]+\b|(?<![\w$])\d+\b)/g, "<span class=\"n\">$1</span>");
+    return shown + (note ? "<span class=\"c\">" + escape(note) + "</span>" : "");
+  }).join("\n");
+}
+
 function highlight(code) {
+  return code.split("`").map((piece, n) => n % 2 === 1 && piece.includes("\n") ? highlightAssembly(piece) : highlightScript(piece)).join("`");
+}
+
+function highlightScript(code) {
   const token = /(\/\/[^\n]*)|("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|(\b0x[0-9A-Fa-f]+\b|\b\d+(?:\.\d+)?\b)|([A-Za-z_$][\w$]*)/g;
   let out = "", last = 0, m;
   while ((m = token.exec(code))) {
@@ -163,7 +178,7 @@ for (let n = 0; n < blocks.length; n++) {
 if (chapterOpen) body.push("</section>");
 
 const contents = chapters.map(c => "<li><a href=\"#" + c.id + "\"><span>" + (c.chapter || "") + "</span>" + inline(c.text) + "</a></li>").join("");
-const lineCount = machine.split("\n").filter(row => row.trim() !== "").length;
+const lineCount = join(live.filter(b => !b.host && !b.test && !b.cartridge)).split("\n").filter(row => row.trim() !== "").length;
 
 const template = fs.readFileSync(path.join(__dirname, "template.html"), "utf8");
 const html = template
