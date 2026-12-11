@@ -72,6 +72,86 @@ test("a board the book has not built is refused by name", () => {
   assert.throws(() => nes.insertCartridge(file), /board 5/);
 });
 
+// A cartridge made for the test: every 8K of program is filled with its own bank
+// number, and every 1K of pictures likewise, so a read says which bank is showing.
+function numberedCartridge(boardNumber, programBanks, pictureBanks) {
+  const file = new Uint8Array(16 + programBanks * 8192 + pictureBanks * 1024);
+  file.set([0x4E, 0x45, 0x53, 0x1A, programBanks / 2, pictureBanks / 8, (boardNumber & 15) << 4, boardNumber & 0xF0]);
+  for (let bank = 0; bank < programBanks; bank++) file.fill(bank, 16 + bank * 8192, 16 + (bank + 1) * 8192);
+  for (let bank = 0; bank < pictureBanks; bank++) file.fill(bank, 16 + programBanks * 8192 + bank * 1024, 16 + programBanks * 8192 + (bank + 1) * 1024);
+  return file;
+}
+function showing(nes) {
+  return {
+    program: [0x8000, 0xA000, 0xC000, 0xE000].map(address => nes.read(address)),
+    pictures: [0, 1, 2, 3, 4, 5, 6, 7].map(window => nes.getBoard().ppuRead(window * 1024)),
+    mirroring: nes.getBoard().mirroring,
+  };
+}
+
+test("board 7 swaps all the program and picks one table", () => {
+  const nes = freshMachine();
+  nes.insertCartridge(numberedCartridge(7, 32, 0));
+  nes.write(0x8000, 0x13);
+  assert.deepStrictEqual(showing(nes).program, [12, 13, 14, 15]);
+  assert.strictEqual(showing(nes).mirroring, "high");
+  nes.write(0xFFFF, 0x00);
+  assert.deepStrictEqual(showing(nes).program, [0, 1, 2, 3]);
+  assert.strictEqual(showing(nes).mirroring, "low");
+});
+
+test("boards 11, 34 and 66 unpack one byte into program and pictures", () => {
+  let nes = freshMachine();
+  nes.insertCartridge(numberedCartridge(11, 16, 64));
+  nes.write(0x8000, 0x52);
+  assert.deepStrictEqual(showing(nes).program, [8, 9, 10, 11]);
+  assert.deepStrictEqual(showing(nes).pictures, [40, 41, 42, 43, 44, 45, 46, 47]);
+
+  nes = freshMachine();
+  nes.insertCartridge(numberedCartridge(66, 16, 32));
+  nes.write(0x8000, 0x31);
+  assert.deepStrictEqual(showing(nes).program, [12, 13, 14, 15]);
+  assert.deepStrictEqual(showing(nes).pictures, [8, 9, 10, 11, 12, 13, 14, 15]);
+
+  nes = freshMachine();
+  nes.insertCartridge(numberedCartridge(34, 16, 0));
+  nes.write(0x8000, 2);
+  assert.deepStrictEqual(showing(nes).program, [8, 9, 10, 11]);
+});
+
+test("board 71 listens only at the top of the address space", () => {
+  const nes = freshMachine();
+  nes.insertCartridge(numberedCartridge(71, 32, 0));
+  assert.deepStrictEqual(showing(nes).program, [0, 1, 30, 31]);
+  nes.write(0x8000, 5);
+  assert.deepStrictEqual(showing(nes).program, [0, 1, 30, 31]);
+  nes.write(0xC000, 5);
+  assert.deepStrictEqual(showing(nes).program, [10, 11, 30, 31]);
+});
+
+test("board 9 swaps sheets when the picture chip fetches tile $FD or $FE", () => {
+  const nes = freshMachine();
+  nes.insertCartridge(numberedCartridge(9, 16, 128));
+  assert.deepStrictEqual(showing(nes).program, [0, 13, 14, 15]);
+  nes.write(0xA000, 7);
+  assert.deepStrictEqual(showing(nes).program, [7, 13, 14, 15]);
+
+  nes.write(0xB000, 2); nes.write(0xC000, 3);                       // left half: sheet 2 after $FD, sheet 3 after $FE
+  nes.write(0xD000, 4); nes.write(0xE000, 5);                       // right half: sheet 4 after $FD, sheet 5 after $FE
+  const board = nes.getBoard();
+  board.ppuRead(0x0FD8); board.ppuRead(0x1FDB);
+  assert.deepStrictEqual(showing(nes).pictures, [8, 9, 10, 11, 16, 17, 18, 19]);
+  assert.strictEqual(board.ppuRead(0x1FE8), 19, "the magic tile itself comes from the old sheet");
+  assert.deepStrictEqual(showing(nes).pictures, [8, 9, 10, 11, 20, 21, 22, 23]);
+  board.ppuRead(0x0FE0);                                            // the wrong row of the tile: nothing happens
+  assert.deepStrictEqual(showing(nes).pictures, [8, 9, 10, 11, 20, 21, 22, 23]);
+  board.ppuRead(0x0FE8);
+  assert.deepStrictEqual(showing(nes).pictures, [12, 13, 14, 15, 20, 21, 22, 23]);
+
+  nes.write(0xF000, 1);
+  assert.strictEqual(board.mirroring, "horizontal");
+});
+
 // ---------- the community's test cartridges ----------
 
 const missing = name => !rom(name) && "run `npm run roms`";

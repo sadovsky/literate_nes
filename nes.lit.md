@@ -1905,6 +1905,111 @@ Being honest about the wire explains three things a line counter could not.
 
 One part of the real board is missing. It ignores a rise that comes too soon after the wire last fell, so that the quick flicker of ordinary tile fetches is not counted. We report the wire only at the two moments in a line that matter, so there is no flicker to ignore.
 
+## Six more boards
+
+The five boards built so far carry most of the library. The rest of it is spread over two hundred others, and nearly all of those are small variations: a different bit in a different place. Here are six, chosen because each takes a few lines and each opens up games worth playing. They also show how little a new board needs now that the windows exist.
+
+### Boards 7, 11, 34 and 66: one register
+
+These four have a single register and no fixed bank. Every write to the ROM swaps the whole 32K of program at once, so each bank needs its own copy of the reset code and the interrupt addresses. They differ only in what else is packed into the byte.
+
+```js
+function showAllProgram(board, bank) {
+  for (let window = 0; window < 4; window++) board.showProgram(window, bank * 4 + window);
+}
+function showAllPictures(board, bank) {
+  for (let window = 0; window < 8; window++) board.showPictures(window, bank * 8 + window);
+}
+
+boards[7] = function (board) {
+  board.mirroring = "low";
+  board.command = (address, value) => {
+    showAllProgram(board, value & 7);
+    board.mirroring = value & 0x10 ? "high" : "low";
+  };
+};
+
+boards[11] = function (board) {
+  board.command = (address, value) => { showAllProgram(board, value & 3); showAllPictures(board, value >> 4); };
+};
+
+boards[34] = function (board) {
+  board.command = (address, value) => showAllProgram(board, value);
+};
+
+boards[66] = function (board) {
+  board.command = (address, value) => { showAllProgram(board, (value >> 4) & 3); showAllPictures(board, value & 3); };
+};
+```
+
+Board 7 is the one Rare used for Battletoads and Marble Madness. It has no picture ROM, and it is the first board in this book to use the two table wirings that "The four tables that are really two" called *low* and *high*: all four positions show the same table, and one bit of the register picks which. A game on this board cannot scroll by redrawing the table that is off screen, because there is no table off screen. It gets a spare screen to prepare in private and flips to it in one write.
+
+Board 66 is the cartridge that came in the box with many consoles: Super Mario Bros. and Duck Hunt on one board. Board 11 belonged to Color Dreams, who made games without Nintendo's permission. Board 34 is Deadly Towers.
+
+### Board 71: half fixed, again
+
+Codemasters built their own cartridges, also without permission, and wired them like board 2: the top half of the program is pinned to the last bank and the bottom half is swapped. The difference is which writes it listens to. Only those to the top quarter of the address space count. Micro Machines is on this board.
+
+```js
+boards[71] = function (board) {
+  board.showProgram(2, -2);
+  board.showProgram(3, -1);
+  board.command = (address, value) => {
+    if (address < 0xC000) return;
+    board.showProgram(0, value * 2);
+    board.showProgram(1, value * 2 + 1);
+  };
+};
+```
+
+### Board 9: the cartridge that watches what is drawn
+
+This board was made for one game, Punch-Out!!, and it does something no other board in this book does.
+
+The boxers in Punch-Out!! are enormous, far too big to be sprites, so they are drawn as background. But a background can use only the 256 tiles of one sheet, and a boxer plus the ring plus the crowd needs more than that. The game wants one sheet for the top of the screen and a different one lower down. Board 4 would do it with its line counter and an interrupt. Board 9 is older and has no counter. It has something stranger.
+
+The board watches the picture chip's address wires, as board 4 does. But it is not counting. It is waiting for the chip to fetch one of two particular tiles, number `$FD` or number `$FE`. When the chip fetches one of them, the board swaps the sheet, by itself, in the middle of the line. The game puts tile `$FD` or `$FE` into the table at the left edge of the screen wherever it wants the sheets to change. Both tiles are blank. They are not pictures. They are instructions to the cartridge, written into the picture.
+
+```js
+boards[9] = function (board) {
+  const sheets = [[0, 0], [0, 0]];            // for each half of picture memory: the sheet after $FD, the sheet after $FE
+  const latch = [0, 0];                       // which of the two each half is showing
+
+  function apply() {
+    for (let half = 0; half < 2; half++)
+      for (let window = 0; window < 4; window++)
+        board.showPictures(half * 4 + window, sheets[half][latch[half]] * 4 + window);
+  }
+
+  board.showProgram(1, -3);
+  board.showProgram(2, -2);
+  board.showProgram(3, -1);
+
+  board.command = (address, value) => {
+    const register = address >> 12;
+    if (register === 0xA) board.showProgram(0, value);
+    else if (register === 0xF) board.mirroring = value & 1 ? "horizontal" : "vertical";
+    else if (register >= 0xB) sheets[(register - 0xB) >> 1][(register - 0xB) & 1] = value;
+    apply();
+  };
+
+  const plainRead = board.ppuRead;
+  board.ppuRead = address => {
+    const value = plainRead.call(board, address);
+    const tile = (address >> 4) & 0xFF, half = address >> 12;
+    const isLastRow = half === 1 ? (address & 8) !== 0 : (address & 0xF) === 8;
+    if ((tile === 0xFD || tile === 0xFE) && isLastRow) { latch[half] = tile - 0xFD; apply(); }
+    return value;
+  };
+
+  apply();
+};
+```
+
+The swap happens *after* the byte is read, so the magic tile itself is drawn from the old sheet, and the tiles to its right come from the new one. This works here because `drawBackground` reads tiles in the same order the chip does, left to right, and because board 9 is asked for every byte through `ppuRead`, exactly as the real board sees every fetch on its wires.
+
+The program side is ordinary, with one oddity: only the first 8K window moves. The other three are pinned to the last three banks.
+
 ## Turning it on
 
 Inserting a cartridge builds its board, clears the console's memory, and wakes the processor. From then on, calling `runFrame` sixty times a second is the whole job.
