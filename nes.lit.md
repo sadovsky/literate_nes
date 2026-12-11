@@ -16,7 +16,7 @@ That is also the shape of the book. The chapters up to "Bigger cartridges" build
 
 The emulator is written in JavaScript so the book can run itself in your browser. You do not need to know JavaScript well. You need to know what a function, an array and an `if` are. Numbers that start with `0x` are hexadecimal; the prose writes the same numbers the way NES programmers do, with a dollar sign, so `0x2002` in code is `$2002` in a sentence.
 
-Three promises about scope, so you know what you are holding:
+Four promises about scope, so you know what you are holding:
 
 - It runs real games. The parts of the machine that games depend on are all here: the processor, the picture chip, sprites, scrolling, two controllers and a light gun, all five sound voices, and fifteen kinds of cartridge, for both the American and the European console.
 - It is checked. The chapter "How we know it works" holds the tests, and they are part of the text like everything else. Where the book says something happens on an exact dot or cycle, a test cartridge written by the people who measured real consoles agrees.
@@ -45,13 +45,13 @@ An NES is five things wired together.
 <figcaption>The whole console. The cartridge plugs into both chips at once: its program goes to the processor, its pictures go to the picture chip.</figcaption>
 </figure>
 
-The **processor** is a 6502, the same chip as in the Apple II and the Commodore 64. It runs the game's program one instruction at a time.
+The **processor** is a 6502, the same chip as in the Apple II and a close cousin of the one in the Commodore 64. It runs the game's program one instruction at a time.
 
 The **picture chip** (Nintendo's name is the PPU) turns a table of tiles and a list of sprites into a television picture, sixty times a second. The processor cannot draw. It can only leave notes for the picture chip in eight shared mailboxes and trust it to draw what the notes describe.
 
 The **sound chip** is five simple tone generators. The **controllers** are eight buttons read one at a time.
 
-The **cartridge** is the interesting one. It is not a disk that gets loaded. It is two memory chips that become part of the computer when you push it in: one holds the program, one holds the pictures. Some cartridges carry extra circuitry to swap pieces of those memories in and out, which is how a 1990 game is fifty times bigger than a 1985 one on the same console.
+The **cartridge** is the interesting one. It is not a disk that gets loaded. It is two memory chips that become part of the computer when you push it in: one holds the program, one holds the pictures. Some cartridges carry extra circuitry to swap pieces of those memories in and out, which is how a 1990 game is ten times bigger than a 1985 one on the same console.
 
 The book follows the picture from top to bottom: the cartridge, then the processor, then the picture chip, then everything else.
 
@@ -2337,7 +2337,7 @@ The program side is ordinary, with one oddity: only the first 8K window moves. T
 
 The Japanese console, the Famicom, has something the American one lacks. Two of the pins in its cartridge slot carry sound. The console's own five voices go out to the cartridge on one pin and come back on the other, and what comes back is what goes to the television. An ordinary cartridge joins the two pins with a piece of wire. A cartridge with a sound chip of its own mixes its voices in on the way through.
 
-A few dozen Japanese games did this. When they were released in America the extra voices had to go, because the American console sends those pins to a connector on its underside that nothing was ever sold for. That is why the Japanese version of Castlevania III has a richer soundtrack than the American one, and why the two versions are on different boards.
+About two dozen Japanese games did this. When they were released in America the extra voices had to go, because the American console sends those pins to a connector on its underside that nothing was ever sold for. That is why the Japanese version of Castlevania III has a richer soundtrack than the American one, and why the two versions are on different boards.
 
 A board with a voice of its own needs two things the boards so far did not. It has to keep time, since its oscillators run whether or not the processor is talking to it. And it has to be heard. Those are the two questions `everyCycle` and `voice` have been asking, with no answer, since §#board: `runSound` calls the first on every processor cycle, and `mix` adds the second to the output.
 
@@ -2517,7 +2517,7 @@ And its loudness is not a straight line, on purpose. Each step of volume is thre
 
 ## The biggest board
 
-Nintendo's last and largest board for this console has more circuitry on it than the console does. It is board 5. It was expensive, and only about fifteen games shipped on it: the American Castlevania III, and a shelf of slow, text-heavy strategy games from Koei that needed Japanese characters and saved games.
+Nintendo's largest board for this console has more circuitry on it than the console does. It is board 5. It was expensive, and only about fifteen games shipped on it: the American Castlevania III, and a shelf of slow, text-heavy strategy games from Koei that needed Japanese characters and saved games.
 
 It does everything the boards before it did, in a more general way, and then four things none of them can. This chapter builds most of it. It leaves out the board's three extra sound voices and its way of splitting the screen down the middle, and says so again at the end.
 
@@ -2757,7 +2757,7 @@ European consoles wire the red and green switches the other way round. "Fifty he
 
 "How pictures are stored" gave the television's 64 colours as a table of numbers and did not say where the numbers came from. "Tint and grey" then dimmed them by a rule of thumb. Both can be worked out, and this chapter does it, because the way this console makes colour is unlike any machine since.
 
-The picture chip does not know what red is. It has no red, green and blue outputs. It has one pin, and on that pin it makes the signal an American television of 1983 expected to find coming down an aerial. Colour in that signal is a matter of *timing*.
+The picture chip does not know what red is. It has no red, green and blue outputs. It has one pin, and on that pin it makes the signal a television of 1983 expected to find coming down an aerial. Colour in that signal is a matter of *timing*.
 
 ### One wire, three numbers
 
@@ -3502,7 +3502,7 @@ function describe(address) {
 
 `operandShapes` is how each way of finding an operand is written down by convention: a `#` for a value given outright, brackets for an address found through another address, `,X` for one with X added. The run of `n`s shows where the number goes and how many digits it has. That is also how `describe` knows how long an instruction is, by counting pairs of `n`s. A branch is the one cheat. It is written with the full address it would jump to, four digits, but takes only one byte in the program.
 
-`simpleModes` fills in the few instructions that the table marks as *simple* and so have no recorded mode, though they do have operands: the jumps, and four of the undocumented ones.
+`simpleModes` fills in the few instructions that the table marks as *simple* and so have no recorded mode, though they do have operands: the jumps, and five of the undocumented ones.
 
 `peek` is a read that changes nothing. A listing must be able to look at any address without the machine noticing, and reading a mailbox is not innocent. Reading `$2002` lowers a flag, and reading `$4016` uses up a button. So `peek` sees memory and the cartridge and reads every mailbox as zero.
 
@@ -3736,7 +3736,7 @@ A real assembler does more. It has macros, it can do arithmetic of every kind, a
 
 A book about a console should come with a game, and this one cannot ship anyone else's. So here is a very small cartridge written for the occasion, and after it a larger one. This first one is simple: a ball bounces around a brick wall and beeps when it hits an edge. The direction pad steers it. A beeps on demand.
 
-It is small enough to read in full, and it uses every part of the machine the book has built: the reset vector, the two-write address mailbox, a table of tiles, the palette, the NMI, the sprite gulp, the controller's shift register, and a pulse voice with a fade.
+It is small enough to read in full, and it uses every part of the plain console from the first half of the book: the reset vector, the two-write address mailbox, a table of tiles, the palette, the NMI, the sprite gulp, the controller's shift register, and a pulse voice with a fade.
 
 ### Drawing tiles
 
@@ -4442,9 +4442,9 @@ When the bit comes on, the beam is on the last line of the bar. Two writes move 
 
 The second split is the board's. Four writes arm its counter: count this many lines from the top, then interrupt. The line asked for is 186, which is in the band of plain dark green between the land and the water, and that band is plain for the same reason the bottom of the bar is. Look for a flat strip above a status bar or below a horizon in any game for this console. It is usually hiding a seam.
 
-When the counter runs out the processor is sent to `atTheWater`, wherever it was. That routine is eight instructions. It tells the board to stop asking, moves the camera to where the water should be, and returns.
+When the counter runs out the processor is sent to `atTheWater`, wherever it was. That routine is ten instructions. It tells the board to stop asking, moves the camera to where the water should be, and returns.
 
-Compare the two. Waiting for sprite zero costs the processor everything from the NMI to line 31 of the picture, which is a fifth of every frame spent going round a loop. The board's interrupt costs eight instructions. And it could be asked for at any line, where sprite zero can be hit only once. That difference is what a board 4 cartridge's extra chip was for.
+Compare the two. Waiting for sprite zero costs the processor everything from the NMI to line 31 of the picture, which is a fifth of every frame spent going round a loop. The board's interrupt costs ten instructions. And it could be asked for at any line, where sprite zero can be hit only once. That difference is what a board 4 cartridge's extra chip was for.
 
 ### The game
 
@@ -5598,7 +5598,7 @@ A reader who wants to keep going should know exactly where the edges are. Where 
 - **Wires that remember.** Reading an address where nothing answers gives, on a console, whatever was last on the wires. Here it gives zero, except for the one case in "Eight buttons, one wire".
 - **Writes on the tick.** A write to a sound voice on the very cycle the metronome ticks is taken before the tick. The chip ticks first.
 - **How the fifth voice steals.** Fetching a sample byte costs the processor four cycles here. On a console it costs up to four, depending on what the processor was doing, and if it lands on a read of the controller it can make the controller lose a button. Games that play samples read the controller twice and compare for that reason.
-- **The rest of four boards.** Board 5 has no sound and cannot split the screen sideways. Board 69 plays tones without noise or envelopes. Boards 24 and 26 ignore the less common ways of arranging their picture banks. Board 4 is the commoner of two versions of its chip. None of the four boards from "Sound on the cartridge" and "The biggest board" has been checked against a real game.
+- **The rest of some boards.** Board 1 is the common kind: the few cartridges with 512K of program, or more than 8K of memory, borrow spare bits of its picture registers, and we do not lend them. Board 5 has no sound and cannot split the screen sideways. Board 69 plays tones without noise or envelopes. Boards 24 and 26 ignore the less common ways of arranging their picture banks. Board 4 is the commoner of two versions of its chip. None of the four boards from "Sound on the cartridge" and "The biggest board" has been checked against a real game.
 - **Other boards.** Fifteen kinds of cartridge are built. There were over two hundred, among them two more with sound chips, one of which is a small FM synthesiser.
 - **Other things to plug in.** Two controllers and a light gun are all there is: no four-player adapter, no paddle, no keyboard, no disk drive.
 - **A better television.** "What the television does to it" plays a plain set with the simplest filter, at one colour for each pixel, and uses the American signal for both consoles.
