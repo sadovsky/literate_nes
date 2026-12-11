@@ -221,6 +221,7 @@ const cpu = {
   decimal: false,
   interruptsOff: true,
   nmiWaiting: false,
+  willInterrupt: false,
   stolenCycles: 0,
   clock: 0,
 };
@@ -236,7 +237,7 @@ When you press the power button, the processor does not start at address zero. I
 function wakeProcessor() {
   cpu.sp = 0xFD;
   cpu.interruptsOff = true;
-  cpu.nmiWaiting = false;
+  cpu.nmiWaiting = cpu.willInterrupt = false;
   cpu.pc = readWord(0xFFFC);
 }
 ```
@@ -508,7 +509,7 @@ teachSimple("JSR", 0x20, 6, () => {
 teachSimple("RTS", 0x60, 6, () => { cpu.pc = ((pull() | (pull() << 8)) + 1) & 0xFFFF; });
 
 teachSimple("BRK", 0x00, 7, () => { cpu.pc = (cpu.pc + 1) & 0xFFFF; interrupt(0xFFFE, true); });
-teachSimple("RTI", 0x40, 6, () => { flagsFromByte(pull()); cpu.pc = pull() | (pull() << 8); });
+teachSimple("RTI", 0x40, 6, () => { flagsFromByte(pull()); cpu.pc = pull() | (pull() << 8); lookUp(); });
 
 teachBranch("BPL", 0x10, () => !cpu.negative);
 teachBranch("BMI", 0x30, () => cpu.negative);
@@ -900,7 +901,8 @@ function writePictureChip(box, value) {
   catchUp();
   if (box === 0) {
     const turningOnNmi = (value & 0x80) && !(ppu.control & 0x80);
-    if (turningOnNmi && (ppu.status & 0x80)) cpu.nmiWaiting = true;
+    if (turningOnNmi && (ppu.status & 0x80) && !blankIsEnding()) cpu.nmiWaiting = true;
+    if (!(value & 0x80) && blankJustBegan()) cpu.nmiWaiting = false;
     ppu.control = value;
     ppu.nextCamera = (ppu.nextCamera & 0x73FF) | ((value & 3) << 10);
   }
@@ -953,6 +955,7 @@ A scroll value is a pixel position from 0 to 255. Its top five bits are a tile c
 function readPictureChip(box) {
   catchUp();
   if (box === 2) {
+    settleRace();
     const news = ppu.status;
     ppu.status &= 0x7F;
     ppu.halfWritten = false;
@@ -982,7 +985,7 @@ A sprite is a tile that can sit anywhere on screen, independent of the grid. The
 ```js
 function copySprites(page) {
   for (let i = 0; i < 256; i++) ppu.sprites[(ppu.spriteCursor + i) & 0xFF] = read((page << 8) | i);
-  cpu.stolenCycles += 513;
+  cpu.stolenCycles += 513 + (cpu.clock & 1);
 }
 ```
 
@@ -1096,7 +1099,7 @@ Each of the 64 sprites is four bytes:
 
 To draw sprites on one line, we walk the list from sprite 0 to sprite 63 and keep the ones this line passes through. The hardware has room for only eight per line. The ninth and beyond are simply not drawn, which is the flicker you remember: games rotate which sprites lose, so that each is missing only some of the time.
 
-```js
+```js #sprites
 const taken = new Uint8Array(256);
 
 function drawSprites(y) {
@@ -1202,9 +1205,8 @@ let dotsOwed = 0;
 function runProcessor(dots) {
   dotsOwed += dots;
   while (dotsOwed > 0) {
-    const cycles = step();
-    runSound(cycles);
-    dotsOwed -= cycles * 3;
+    dotsOwed -= step() * 3;
+    runSound();
   }
 }
 ```
@@ -1352,6 +1354,7 @@ Each voice has four mailboxes. The pattern is the same for all of them: the firs
 
 ```js
 function writeSoundChip(address, value) {
+  runSound();
   const part = address & 3;
 
   if (address < 0x4008) {
@@ -1407,6 +1410,7 @@ function strike(voice, value) {
 }
 
 function readSoundStatus() {
+  runSound();
   const news = (pulses[0].length ? 1 : 0) | (pulses[1].length ? 2 : 0) | (triangle.length ? 4 : 0) | (noise.length ? 8 : 0)
              | (sampler.left ? 0x10 : 0) | (metronomeInterrupt ? 0x40 : 0) | (sampler.interrupt ? 0x80 : 0);
   metronomeInterrupt = false;
@@ -1458,7 +1462,6 @@ function halfBeat() {
 function tickMetronome() {
   const now = beat;
   beat = (beat + 1) % (fiveBeats ? 5 : 4);
-  if (beat === 0) beatTimer = -1;
   if (fiveBeats && now === 3) return;                   // the five-beat pattern has one silent beat
   quarterBeat();
   if (now === 1 || now === (fiveBeats ? 4 : 3)) halfBeat();
@@ -1476,10 +1479,10 @@ The triangle has no fade, so it has a second, finer countdown called `hold` to g
 The chip changes its output up to 1.79 million times a second. A sound card wants 44,100 numbers a second. For every processor cycle we advance the timers, look at what the mixed output is, and add it to a running total. About every 40 cycles we push the average into `samples`. Averaging, instead of just peeking once every 40 cycles, is what keeps high notes from turning into a harsh whine.
 
 ```js
-let sampleClock = 0, sampleSum = 0, sampleCount = 0, evenCycle = false;
+let soundDone = 0, sampleClock = 0, sampleSum = 0, sampleCount = 0, evenCycle = false;
 
-function runSound(cycles) {
-  for (let i = 0; i < cycles; i++) {
+function runSound(behind = 0) {
+  for (; soundDone < cpu.clock - behind; soundDone++) {
     evenCycle = !evenCycle;
     if (evenCycle) {
       for (const pulse of pulses)
@@ -1495,7 +1498,8 @@ function runSound(cycles) {
       noise.shifter = (noise.shifter >> 1) | (feedback << 14);
     }
     if (++beatTimer === beatTimes[beat]) tickMetronome();
-    if (beatTimer === beatTimes[3] - 1 && !fiveBeats && !metronomeIsQuiet) metronomeInterrupt = true;
+    if (beatTimer >= beatTimes[3] - 1 && !fiveBeats && !metronomeIsQuiet) metronomeInterrupt = true;
+    if (beatTimer > beatTimes[fiveBeats ? 4 : 3]) beatTimer = 0;
     if (--sampler.timer < 0) clockSampler();
 
     sampleSum += mix();
@@ -1772,7 +1776,7 @@ The chip's place in time is the position of the beam: which line, and which of t
 ```js
 const beam = { y: 0, dot: 0, dotsDone: 0 };
 let linesPerFrame = 262, dotsPerCycle = 3;
-let lineIsStale = true, frameIsDone = false;
+let lineIsStale = true, frameIsDone = false, frameIsOdd = false, skipsADot = true;
 ```
 
 `dotsDone` counts every dot since power-on, the way `cpu.clock` counts every cycle. Comparing the two says how far behind the chip is. The second line holds two numbers that have been written as plain digits until now. They get names because "Fifty hertz" will change them.
@@ -1817,19 +1821,19 @@ function oneDot() {
 
   if (y < 240 && dot >= 1 && dot <= 256) showDot(dot - 1, y);
 
-  if (y === 241 && dot === 1) {
-    ppu.status |= 0x80;
-    if (ppu.control & 0x80) cpu.nmiWaiting = true;
-    frameIsDone = true;
-  }
+  if (dot === 65) searchSprites(y);
+  if (dot === overflowAt) ppu.status |= 0x20;
+  if (y === 240 && dot === 1) watchWire(ppu.camera);
+  if (y === 241 && dot === 1) beginBlank();
   if (y === lastLine && dot === 1) ppu.status &= 0x1F;
 
   if ((y < 240 || y === lastLine) && showingAnything()) {
     if (dot === 256) moveCameraDown();
     if (dot === 257) ppu.camera = (ppu.camera & 0x7BE0) | (ppu.nextCamera & 0x041F);
-    if (dot === 260) watchWire(ppu.control & 0x28 ? 0x1000 : 0);        // the chip turns to the sprite sheet
-    if (dot === 324) watchWire(ppu.control & 0x10 ? 0x1000 : 0);        // and back to the background sheet
+    if (dot === 5 || dot === 325) watchWire(ppu.control & 0x10 ? 0x1000 : 0);     // the chip reads the background sheet
+    if (dot === 261) watchWire(ppu.control & 0x28 ? 0x1000 : 0);                  // then turns to the sprite sheet
     if (dot === 304 && y === lastLine) ppu.camera = (ppu.camera & 0x041F) | (ppu.nextCamera & 0x7BE0);
+    if (dot === 338 && y === lastLine && frameIsOdd && skipsADot) beam.dot++;
   }
 
   if (++beam.dot === 341) { beam.dot = 0; beam.y = (y + 1) % linesPerFrame; lineIsStale = true; }
@@ -1845,8 +1849,8 @@ The two `watchWire` lines stand where `endOfLine` stood in §#frame. They tell t
 ### Catching up
 
 ```js replaces #pace
-function runPictureChip() {
-  const dotsDue = Math.floor(cpu.clock * dotsPerCycle);
+function runPictureChip(dotsAgo = 0) {
+  const dotsDue = Math.floor(cpu.clock * dotsPerCycle) - dotsAgo;
   while (beam.dotsDone < dotsDue) { oneDot(); beam.dotsDone++; }
 }
 
@@ -1864,8 +1868,9 @@ And the frame, which was the longest function in the book, is now the shortest.
 function runFrame() {
   frameIsDone = false;
   while (!frameIsDone) {
-    runSound(step());
+    step();
     runPictureChip();
+    runSound();
   }
 }
 ```
@@ -1911,6 +1916,170 @@ Being honest about the wire explains three things a line counter could not.
 **The processor can move the wire by hand.** The camera register is the address the chip puts on its wires whenever the picture is switched off. So a game can point the camera at `$1000`, then at `$0000`, then at `$1000` again, and the board will count two lines that never happened. That is why `watchWire` is also called from two places in "The eight mailboxes": when the second write to `$2006` lands, and whenever `$2007` moves the camera along. A few games tick the counter this way on purpose. The cartridges that test this board do it constantly.
 
 One part of the real board is missing. It ignores a rise that comes too soon after the wire last fell, so that the quick flicker of ordinary tile fetches is not counted. We report the wire only at the two moments in a line that matter, so there is no flicker to ignore.
+
+## The last cycle of an instruction
+
+TODO prose
+
+```js
+function lookUp() {
+  runPictureChip(2);
+  runSound(1);
+  cpu.willInterrupt = cpu.nmiWaiting || ((board.wantsInterrupt || soundWantsInterrupt()) && !cpu.interruptsOff);
+}
+```
+
+```js replaces #step
+function step() {
+  const started = cpu.clock;
+  if (cpu.stolenCycles > 0) { cpu.clock += cpu.stolenCycles; cpu.stolenCycles = 0; return cpu.clock - started; }
+  if (cpu.willInterrupt) { cpu.clock += 6; interrupt(0xFFFE, false); cpu.clock += 1; return 7; }
+
+  const instruction = instructions[next()];
+  if (!instruction) { cpu.clock += 2; return 2; }
+  const { kind, mode, run } = instruction;
+  pageCrossed = false;
+
+  if (kind === "read") {
+    const address = addressOf[mode]();
+    cpu.clock += cost.read[mode] + (pageCrossed ? 1 : 0) - 1;
+    lookUp();
+    run(read(address));
+  } else if (kind === "write") {
+    const address = addressOf[mode]();
+    cpu.clock += cost.write[mode] - 1;
+    lookUp();
+    write(address, run());
+  } else if (kind === "modify" && mode === "acc") {
+    cpu.clock += 1;
+    lookUp();
+    cpu.a = run(cpu.a);
+  } else if (kind === "modify") {
+    const address = addressOf[mode]();
+    cpu.clock += cost.modify[mode] - 2;
+    const before = read(address);
+    write(address, before);
+    cpu.clock += 1;
+    lookUp();
+    write(address, run(before));
+  } else if (kind === "branch") {
+    const target = addressOf.rel();
+    cpu.clock += 1;
+    lookUp();
+    if (run()) {
+      if ((target & 0xFF00) !== (cpu.pc & 0xFF00)) { cpu.clock += 2; lookUp(); }
+      else cpu.clock += 1;
+      cpu.pc = target;
+    }
+  } else {
+    cpu.clock += instruction.cycles - 1;
+    if (instruction.name !== "BRK") lookUp();
+    run();
+  }
+  cpu.clock += 1;
+  return cpu.clock - started;
+}
+```
+
+```js replaces #interrupt
+function interrupt(vector, becauseOfBreak) {
+  push(cpu.pc >> 8);
+  push(cpu.pc & 0xFF);
+  runPictureChip(2 + 2 * dotsPerCycle);
+  if (cpu.nmiWaiting) { vector = 0xFFFA; cpu.nmiWaiting = false; }
+  push(flagsAsByte(becauseOfBreak));
+  cpu.interruptsOff = true;
+  cpu.pc = readWord(vector);
+  cpu.willInterrupt = false;
+}
+```
+
+```js
+let blankIsQuiet = false;
+
+function beginBlank() {
+  if (!blankIsQuiet) {
+    ppu.status |= 0x80;
+    if (ppu.control & 0x80) cpu.nmiWaiting = true;
+  }
+  blankIsQuiet = false;
+  frameIsDone = true;
+  frameIsOdd = !frameIsOdd;
+}
+
+function blankJustBegan() { return beam.y === 241 && beam.dot >= 2 && beam.dot <= 3; }
+function blankIsEnding() { return beam.y === linesPerFrame - 1 && beam.dot === 1; }
+
+function settleRace() {
+  if (beam.y === 241 && beam.dot === 1) blankIsQuiet = true;
+  if (blankJustBegan()) cpu.nmiWaiting = false;
+}
+```
+
+## How the chip finds eight sprites
+
+TODO prose
+
+```js replaces #sprites
+const taken = new Uint8Array(256);
+const shortlist = new Uint8Array(32);
+let shortlisted = 0, zeroIsListed = false, overflowAt = -1;
+
+function searchSprites(y) {
+  shortlisted = 0;
+  zeroIsListed = false;
+  overflowAt = -1;
+  if (y >= 240 || !showingAnything()) return;
+
+  const height = ppu.control & 0x20 ? 16 : 8;
+  const onLine = top => y >= top && y < top + height;
+  let n = 0, dot = 65;
+
+  for (; n < 64 && shortlisted < 8; n++) {
+    if (!onLine(ppu.sprites[n * 4])) { dot += 2; continue; }
+    shortlist.set(ppu.sprites.subarray(n * 4, n * 4 + 4), shortlisted * 4);
+    if (n === 0) zeroIsListed = true;
+    shortlisted++;
+    dot += 8;
+  }
+
+  for (let byte = 0; n < 64; n++, byte = (byte + 1) & 3, dot += 2)
+    if (onLine(ppu.sprites[n * 4 + byte])) { overflowAt = dot + 1; return; }
+}
+
+function drawSprites(y) {
+  taken.fill(0);
+  if (!(ppu.mask & 0x10)) return;
+  const height = ppu.control & 0x20 ? 16 : 8;
+
+  for (let n = 0; n < shortlisted; n++) {
+    const [top, tile, traits, left] = shortlist.subarray(n * 4, n * 4 + 4);
+    let row = y - (top + 1);
+    if (row < 0 || row >= height) continue;
+    if (traits & 0x80) row = height - 1 - row;
+
+    const address = height === 8
+      ? (ppu.control & 0x08 ? 0x1000 : 0) + tile * 16 + row
+      : (tile & 1) * 0x1000 + (tile & 0xFE) * 16 + (row < 8 ? row : row + 8);
+    const lowBits = pictureRead(address);
+    const highBits = pictureRead(address + 8);
+
+    for (let column = 0; column < 8; column++) {
+      const x = left + column;
+      if (x > 255 || taken[x]) continue;
+      if (x < 8 && !(ppu.mask & 0x04)) continue;
+      const bit = traits & 0x40 ? column : 7 - column;
+      const pixel = ((lowBits >> bit) & 1) | (((highBits >> bit) & 1) << 1);
+      if (pixel === 0) continue;
+
+      taken[x] = 1;
+      const backgroundHere = line[x] !== 0;
+      if (n === 0 && zeroIsListed && backgroundHere && x !== 255 && zeroHitAt < 0) zeroHitAt = x;
+      if (!backgroundHere || !(traits & 0x20)) line[x] = 16 + (traits & 3) * 4 + pixel;
+    }
+  }
+}
+```
 
 ## Six more boards
 
@@ -2078,11 +2247,11 @@ The sound chip is the same design run from a slower clock, which would make ever
 
 ```js
 const america = {
-  linesPerFrame, dotsPerCycle, processorHz,
+  linesPerFrame, dotsPerCycle, processorHz, skipsADot,
   beatTimes: [...beatTimes], noisePeriods: [...noisePeriods], samplerPeriods: [...samplerPeriods],
 };
 const europe = {
-  linesPerFrame: 312, dotsPerCycle: 3.2, processorHz: 1662607,
+  linesPerFrame: 312, dotsPerCycle: 3.2, processorHz: 1662607, skipsADot: false,
   beatTimes: [8313, 16627, 24939, 33253, 41565],
   noisePeriods: [4, 8, 14, 30, 60, 88, 118, 148, 188, 236, 354, 472, 708, 944, 1890, 3778],
   samplerPeriods: [398, 354, 316, 298, 276, 236, 210, 198, 176, 148, 132, 118, 98, 78, 66, 50],
@@ -2097,7 +2266,7 @@ function chooseRegion(name) {
   if (name === region) return;
   region = name;
   const standard = name === "europe" ? europe : america;
-  ({ linesPerFrame, dotsPerCycle, processorHz } = standard);
+  ({ linesPerFrame, dotsPerCycle, processorHz, skipsADot } = standard);
   beatTimes.splice(0, 5, ...standard.beatTimes);
   noisePeriods.splice(0, 16, ...standard.noisePeriods);
   samplerPeriods.splice(0, 16, ...standard.samplerPeriods);
@@ -2154,7 +2323,7 @@ function insertCartridge(file, savedGame) {
   writeSoundChip(0x4015, 0);
   writeSoundChip(0x4017, 0);
   Object.assign(sampler, { level: 0, interrupt: false, hasByte: false, silent: true, bitsLeft: 8 });
-  cpu.stolenCycles = cpu.clock = 0;
+  cpu.stolenCycles = cpu.clock = soundDone = 0;
   beam.y = beam.dot = beam.dotsDone = 0;
   wakeProcessor();
 }
