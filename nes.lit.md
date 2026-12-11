@@ -10,12 +10,14 @@ The page you are looking at was produced from one text file. A short script walk
 
 Each block has a number in the margin, like §12, so one part of the book can point at another.
 
+Three blocks have a dashed edge. They are first versions: the simple way to do something, written out because the simple way is the one to understand first. A later chapter replaces each of them with a better one, and the margin says which. The first version stays in the book and is left out of the emulator. Those three are the only exceptions to "glued end to end".
+
 The emulator is written in JavaScript so the book can run itself in your browser. You do not need to know JavaScript well. You need to know what a function, an array and an `if` are. Numbers that start with `0x` are hexadecimal; the prose writes the same numbers the way NES programmers do, with a dollar sign, so `0x2002` in code is `$2002` in a sentence.
 
 Three promises about scope, so you know what you are holding:
 
 - It runs real games. The parts of the machine that games depend on are all here: the processor, the picture chip, sprites, scrolling, the controller, four of the five sound channels, and the five most common kinds of cartridge.
-- It prefers clarity to precision. The real picture chip does a little work every 186 billionths of a second. This one draws a whole line of the picture at a time. Most games cannot tell. The last chapter lists the ones that can.
+- It prefers clarity to precision. The real picture chip does a little work every 186 billionths of a second. This one works out a whole line at a time, and goes back over a line only when a game changes something half-way along it. Most games cannot tell. The last chapter lists the ones that can.
 - It is small. The whole machine is about a thousand lines.
 
 ## The machine in one picture
@@ -888,6 +890,7 @@ Both of those mailboxes need two writes to fill, because they carry more than a 
 
 ```js
 function writePictureChip(box, value) {
+  catchUp();
   if (box === 0) {
     const turningOnNmi = (value & 0x80) && !(ppu.control & 0x80);
     if (turningOnNmi && (ppu.status & 0x80)) cpu.nmiWaiting = true;
@@ -915,6 +918,7 @@ function writePictureChip(box, value) {
     } else {
       ppu.nextCamera = (ppu.nextCamera & 0x7F00) | value;
       ppu.camera = ppu.nextCamera;
+      watchWire(ppu.camera);
     }
     ppu.halfWritten = !ppu.halfWritten;
   }
@@ -926,8 +930,11 @@ function writePictureChip(box, value) {
 
 function moveAlong() {
   ppu.camera = (ppu.camera + (ppu.control & 0x04 ? 32 : 1)) & 0x7FFF;
+  watchWire(ppu.camera);
 }
 ```
+
+The first line, `catchUp`, has nothing to do yet and can be read past. It matters in "Counting dots". The same goes for `watchWire`, here and in `moveAlong`: it tells the cartridge where the camera is pointing, for a reason kept until "The address wire".
 
 A scroll value is a pixel position from 0 to 255. Its top five bits are a tile column or row and go into the camera. Its bottom three bits are a position inside a tile.
 
@@ -937,6 +944,7 @@ A scroll value is a pixel position from 0 to 255. Its top five bits are a tile c
 
 ```js
 function readPictureChip(box) {
+  catchUp();
   if (box === 2) {
     const news = ppu.status;
     ppu.status &= 0x7F;
@@ -981,9 +989,15 @@ For one line, we fill in an array of 256 small numbers. Each number is a palette
 
 ```js
 const line = new Uint8Array(256);
+let zeroHitAt = -1;
 
+function showingAnything() { return (ppu.mask & 0x18) !== 0; }
+```
+
+```js #line
 function drawLine(y) {
   line.fill(0);
+  zeroHitAt = -1;
   if (showingAnything()) {
     ppu.camera = (ppu.camera & 0x7BE0) | (ppu.nextCamera & 0x041F);     // start each line at the left
     if (ppu.mask & 0x08) drawBackground();
@@ -991,11 +1005,12 @@ function drawLine(y) {
     drawSprites(y);
     moveCameraDown();
   }
+  if (zeroHitAt >= 0) ppu.status |= 0x40;
   for (let x = 0; x < 256; x++) screen[y * 256 + x] = colours[ppu.palette[line[x]]];
 }
-
-function showingAnything() { return (ppu.mask & 0x18) !== 0; }
 ```
+
+`zeroHitAt` is a note the sprite code will leave for us, saying where on the line a certain thing happened. It gets the whole of the next chapter.
 
 The mask `0x041F` picks out the sideways bits of the camera: the tile column and the left-or-right table bit. This is the copy from `nextCamera` promised in the last chapter.
 
@@ -1109,7 +1124,7 @@ function drawSprites(y) {
 
       taken[x] = 1;
       const backgroundHere = line[x] !== 0;
-      if (n === 0 && backgroundHere && x !== 255) ppu.status |= 0x40;         // sprite zero hit
+      if (n === 0 && backgroundHere && x !== 255 && zeroHitAt < 0) zeroHitAt = x;        // sprite zero hit
       if (!backgroundHere || !(traits & 0x20)) line[x] = 16 + (traits & 3) * 4 + pixel;
     }
   }
@@ -1145,7 +1160,7 @@ Think about Super Mario Bros. The top of the screen shows the score and the time
 <figcaption>The picture chip has no way to tell the program where the beam is. Sprite zero is the workaround.</figcaption>
 </figure>
 
-The processor has no clock and cannot see the beam. What it does have is this one bit. The chip raises it the first time a solid pixel of sprite number zero is drawn on top of a solid pixel of background. So the game hides sprite zero at a known spot on the last line of the status bar and goes round a tight loop reading `$2002` until the bit comes on. At that instant it knows where the beam is, and writes the scroll for the rest of the screen.
+The processor has no clock and cannot see the beam. What it does have is one bit, bit 6 of the status byte, which `drawLine` raises when that line of code has left its note. The chip raises it the first time a solid pixel of sprite number zero is drawn on top of a solid pixel of background. So the game hides sprite zero at a known spot on the last line of the status bar and goes round a tight loop reading `$2002` until the bit comes on. At that instant it knows where the beam is, and writes the scroll for the rest of the screen.
 
 Leave that one line out and Super Mario Bros. waits forever on its title screen.
 
@@ -1174,7 +1189,7 @@ The stretch from line 241 to line 260 is the *vertical blank*. The beam is off, 
 
 First, a way to let the processor run for a measured stretch. It is given time in dots. If its last instruction ran past the end of its allowance, it starts the next stretch already in debt.
 
-```js
+```js #pace
 let dotsOwed = 0;
 
 function runProcessor(dots) {
@@ -1189,7 +1204,7 @@ function runProcessor(dots) {
 
 And then the frame itself. This function is the entire console, in time order.
 
-```js
+```js #frame
 function runFrame() {
   for (let y = 0; y < 240; y++) {
     drawLine(y);
@@ -1729,6 +1744,167 @@ boards[4] = function (board) {
 
 The real board does not know what a line is. It watches one address wire of the picture chip, which happens to twitch once per line when the chip moves from fetching background tiles to fetching sprite tiles, around dot 260. That is the reason `runFrame` stops at dot 260 to call `endOfLine`.
 
+## Counting dots
+
+"Sixty times a second" made a trade and said so. We draw a whole line, then let the processor run for as long as that line takes. Anything the processor does during a line shows up on the next one, and anything it asks about the line in progress gets an answer that is up to 341 dots stale.
+
+Most games never notice, because most games only talk to the picture chip while the beam is off. But some do notice.
+
+- A game that waits for sprite zero and then counts cycles is measuring from the wrong starting point. We raise the bit at the start of the line. The real chip raises it at the dot where the sprite is.
+- A game that changes the scroll or the colours half-way along a line, to bend the picture or to hide a seam, has its change held until the line below.
+- A game that reads the status byte in a tight loop to find the first instant of the vertical blank gets an answer that is early or late by most of a line.
+
+The honest fix is to do what the chip does: a little work on every dot, 89,342 times a frame, with the processor's cycles threaded between them. That is how exact emulators are built, and it would mean throwing away the last three chapters.
+
+There is a cheaper way, and it rests on one observation. The picture chip is a machine that nobody can see into. The only ways to learn anything about it are to read one of its mailboxes or to look at the finished frame. So it does not matter *when* we do the chip's work, as long as we are caught up at the moments someone looks. We let the processor run ahead, and whenever it is about to touch a mailbox we first bring the chip forward to that exact dot. `step` has been keeping `cpu.clock` right to the cycle since §#step for this reason.
+
+### The beam
+
+The chip's place in time is the position of the beam: which line, and which of the 341 dots along it.
+
+```js
+const beam = { y: 0, dot: 0, dotsDone: 0 };
+let linesPerFrame = 262, dotsPerCycle = 3;
+let lineIsStale = true, frameIsDone = false;
+```
+
+`dotsDone` counts every dot since power-on, the way `cpu.clock` counts every cycle. Comparing the two says how far behind the chip is. The second line holds two numbers that have been written as plain digits until now. They get names because "Fifty hertz" will change them.
+
+### A line in two halves
+
+`drawLine` in §#line did three jobs. It worked out what the line looks like, it moved the camera, and it put the pixels on the screen. Now the three happen at different times, so they come apart.
+
+Working out the line is the same code as before. We still compose all 256 pixels in one go, with the same `drawBackground` and `drawSprites`.
+
+Putting pixels on the screen happens one dot at a time. `showDot` reveals one pixel of the composed line. It is also where sprite zero is finally on time: `drawSprites` left a note saying where on the line the hit is, and the bit is raised when the beam gets there.
+
+```js replaces #line
+function composeLine(y) {
+  line.fill(0);
+  zeroHitAt = -1;
+  if (!showingAnything()) return;
+  if (ppu.mask & 0x08) drawBackground();
+  if (!(ppu.mask & 0x02)) line.fill(0, 0, 8);
+  drawSprites(y);
+}
+
+function showDot(x, y) {
+  if (lineIsStale) { composeLine(y); lineIsStale = false; }
+  screen[y * 256 + x] = colours[ppu.palette[line[x]]];
+  if (x === zeroHitAt) ppu.status |= 0x40;
+}
+```
+
+`lineIsStale` is the trick that buys back changes in the middle of a line. A line is composed when its first dot is shown. If the processor touches a mailbox while the beam is part-way across, the composed line may no longer be what the chip would draw, so it is marked stale and composed again before the next dot. The pixels already on the screen stay as they were. The pixels still to come are taken from the new version. A game that switches the background off at dot 128 gets half a line of background.
+
+Composing a line twice sounds wasteful, and would be if it happened often. It happens only when a game writes to the picture chip while the picture is being drawn, which is a handful of times a frame at most.
+
+### What happens on which dot
+
+Here is the chip's timetable. Compare it with the picture of a frame in "Sixty times a second": it is the same frame, with the events pinned to dots where before they were pinned to lines.
+
+```js #dot
+function oneDot() {
+  const { y, dot } = beam;
+  const lastLine = linesPerFrame - 1;
+
+  if (y < 240 && dot >= 1 && dot <= 256) showDot(dot - 1, y);
+
+  if (y === 241 && dot === 1) {
+    ppu.status |= 0x80;
+    if (ppu.control & 0x80) cpu.nmiWaiting = true;
+    frameIsDone = true;
+  }
+  if (y === lastLine && dot === 1) ppu.status &= 0x1F;
+
+  if ((y < 240 || y === lastLine) && showingAnything()) {
+    if (dot === 256) moveCameraDown();
+    if (dot === 257) ppu.camera = (ppu.camera & 0x7BE0) | (ppu.nextCamera & 0x041F);
+    if (dot === 260) watchWire(ppu.control & 0x28 ? 0x1000 : 0);        // the chip turns to the sprite sheet
+    if (dot === 324) watchWire(ppu.control & 0x10 ? 0x1000 : 0);        // and back to the background sheet
+    if (dot === 304 && y === lastLine) ppu.camera = (ppu.camera & 0x041F) | (ppu.nextCamera & 0x7BE0);
+  }
+
+  if (++beam.dot === 341) { beam.dot = 0; beam.y = (y + 1) % linesPerFrame; lineIsStale = true; }
+}
+```
+
+Dot 0 of every line is idle, so pixel *x* is shown on dot *x* + 1.
+
+The camera's two copies now happen where the chip does them. The sideways half is copied from `nextCamera` on dot 257, just after the last pixel, and not at the start of the next line. That sounds like the same thing and is not. A game that writes a new scroll during the gap at the end of a line has to get it in before dot 257. If it is late, the scroll takes effect a line later than it meant. Programmers counted cycles to hit that window, and now their counting works.
+
+The two `watchWire` lines stand where `endOfLine` stood in §#frame. They tell the cartridge which sheet of tiles the chip is reading from, and the next chapter is about them.
+
+### Catching up
+
+```js replaces #pace
+function runPictureChip() {
+  const dotsDue = Math.floor(cpu.clock * dotsPerCycle);
+  while (beam.dotsDone < dotsDue) { oneDot(); beam.dotsDone++; }
+}
+
+function catchUp() {
+  runPictureChip();
+  lineIsStale = true;
+}
+```
+
+`catchUp` is the call that has been sitting on the first line of `writePictureChip` and `readPictureChip` since "The eight mailboxes". Before the processor reads or writes a mailbox, the chip is run forward to the present. Then the line is marked stale, because the processor is about to change something.
+
+And the frame, which was the longest function in the book, is now the shortest.
+
+```js replaces #frame
+function runFrame() {
+  frameIsDone = false;
+  while (!frameIsDone) {
+    runSound(step());
+    runPictureChip();
+  }
+}
+```
+
+One instruction, then the sound it had time for, then the dots it had time for. A frame is over when the beam reaches line 241 and the picture is complete, which is also the moment the NMI is sent. So `runFrame` now returns just as the game wakes up, where it used to return just as the game fell asleep.
+
+### What is still a line at a time
+
+This is not an exact picture chip, and three things remain approximate.
+
+A line is composed from where the camera stood at its first dot. The real camera steps one tile to the right every eight dots, so a game that writes a new *address* to `$2006` in the middle of a visible line gets, on a console, a picture that continues from that tile at that dot. We compose the rest of the line as if the new address had been there from the left edge. Changing the scroll, the mask or the control byte in mid-line is right. Changing the address is off by however far across the beam was.
+
+The sprite list is read when a line is composed. The real chip reads it during the line before.
+
+And two events that happen on the very same dot are settled in whatever order the code above puts them. A game that reads the status byte on the exact dot the vertical blank begins sees, on a console, neither the flag nor the NMI for that frame. Here it sees the flag one read later.
+
+## The address wire
+
+Board 4 counts lines, and "Bigger cartridges" admitted that it does not really know what a line is. It is time to say what it does know.
+
+A cartridge is wired to the picture chip's address wires, because the chip reads tiles out of the cartridge all day long. The picture chip's address space puts the first sheet of tiles at `$0000` and the second at `$1000`. So one wire, the one worth 4,096, is off whenever the chip reads from the first sheet and on whenever it reads from the second. Board 4 watches that one wire and counts the times it goes from off to on.
+
+Now look at what the chip reads during one line. For the 256 dots of picture it fetches background tiles. Then, from dot 257, it fetches the tiles for the sprites on the *next* line. Then at dot 321 it goes back to the background and fetches the first two tiles of the next line. Nearly every game keeps its background in the first sheet and its sprites in the second. So the wire is off all the way across the picture, goes on at about dot 260, and goes off again at about dot 324. Once per line. The board has a line counter without knowing anything about lines.
+
+```js
+let wireIsHigh = false;
+
+function watchWire(address) {
+  const high = (address & 0x1000) !== 0;
+  if (high && !wireIsHigh) board.endOfLine();
+  wireIsHigh = high;
+}
+```
+
+`board.endOfLine` keeps its name, because that is what the board believes is happening.
+
+Being honest about the wire explains three things a line counter could not.
+
+**The sheets matter.** §#dot reports where the chip is reading from twice per line, using the two bits of the control byte that choose the sprite sheet and the background sheet. If a game puts its sprites in the first sheet and its background in the second, the wire rises at dot 324 where it used to rise at dot 260, and the interrupt comes a fifth of a line later. If a game puts both in the same sheet, the wire never moves and the counter never counts. The people who wrote games for this board had to know that, and now a game that gets it wrong is wrong here in the same way.
+
+**Tall sprites are a special case.** A sprite 16 pixels tall takes its tiles from either sheet, tile by tile. We report the second sheet for them, which is what the wire does on any line with fewer than eight sprites, since the chip fills its empty slots by fetching tile `$FF`.
+
+**The processor can move the wire by hand.** The camera register is the address the chip puts on its wires whenever the picture is switched off. So a game can point the camera at `$1000`, then at `$0000`, then at `$1000` again, and the board will count two lines that never happened. That is why `watchWire` is also called from two places in "The eight mailboxes": when the second write to `$2006` lands, and whenever `$2007` moves the camera along. A few games tick the counter this way on purpose. The cartridges that test this board do it constantly.
+
+One part of the real board is missing. It ignores a rise that comes too soon after the wire last fell, so that the quick flicker of ordinary tile fetches is not counted. We report the wire only at the two moments in a line that matter, so there is no flicker to ignore.
+
 ## Turning it on
 
 Inserting a cartridge builds its board, clears the console's memory, and wakes the processor. From then on, calling `runFrame` sixty times a second is the whole job.
@@ -1746,8 +1922,8 @@ function insertCartridge(file) {
   writeSoundChip(0x4015, 0);
   writeSoundChip(0x4017, 0);
   Object.assign(sampler, { level: 0, interrupt: false, hasByte: false, silent: true, bitsLeft: 8 });
-  cpu.stolenCycles = 0;
-  dotsOwed = 0;
+  cpu.stolenCycles = cpu.clock = 0;
+  beam.y = beam.dot = beam.dotsDone = 0;
   wakeProcessor();
 }
 

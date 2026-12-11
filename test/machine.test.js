@@ -158,21 +158,22 @@ passes("instr_test-v5/all_instrs.nes", "every unofficial instruction behaves too
 passes("instr_timing/instr_timing.nes", "every instruction costs the right number of cycles");
 
 // Sprite zero: eight cartridges ask whether the hit happens, three ask on which dot.
-for (const name of ["01.basics", "02.alignment", "03.corners", "04.flip", "05.left_clip", "06.right_edge", "07.screen_bottom", "08.double_height"])
+for (const name of ["01.basics", "02.alignment", "03.corners", "04.flip", "05.left_clip", "06.right_edge", "07.screen_bottom", "08.double_height",
+                    "09.timing_basics", "10.timing_order", "11.edge_timing"])
   passes("sprite_hit_tests_2005.10.05/" + name + ".nes", "sprite zero hit", runOnScreen);
-for (const name of ["09.timing_basics", "10.timing_order", "11.edge_timing"])
-  knownToFail("sprite_hit_tests_2005.10.05/" + name + ".nes", "the picture is drawn a line at a time", runOnScreen);
 
 // The rest of the picture chip.
 passes("sprite_overflow_tests/1.Basics.nes", "too many sprites on a line", runOnScreen);
-knownToFail("sprite_overflow_tests/2.Details.nes", "the overflow flag is set by the line, not the dot", runOnScreen);
-knownToFail("sprite_overflow_tests/3.Timing.nes", "the overflow flag is set by the line, not the dot", runOnScreen);
+knownToFail("sprite_overflow_tests/2.Details.nes", "the sprite list is read when a line is composed, not during the line before", runOnScreen);
+knownToFail("sprite_overflow_tests/3.Timing.nes", "the sprite list is read when a line is composed, not during the line before", runOnScreen);
 passes("blargg_ppu_tests_2005.09.15b/palette_ram.nes", "the palette", runCode);
 passes("blargg_ppu_tests_2005.09.15b/sprite_ram.nes", "the sprite list", runCode);
 passes("blargg_ppu_tests_2005.09.15b/vram_access.nes", "picture memory through the mailboxes", runCode);
 passes("ppu_vbl_nmi/rom_singles/01-vbl_basics.nes", "the vertical blank flag");
-knownToFail("ppu_vbl_nmi/rom_singles/02-vbl_set_time.nes", "the vertical blank begins on a line boundary, not a dot");
-knownToFail("blargg_ppu_tests_2005.09.15b/vbl_clear_time.nes", "the vertical blank ends on a line boundary, not a dot", runCode);
+passes("blargg_ppu_tests_2005.09.15b/vbl_clear_time.nes", "the vertical blank ends on the right dot", runCode);
+passes("ppu_vbl_nmi/rom_singles/03-vbl_clear_time.nes", "the vertical blank ends on the right dot");
+knownToFail("ppu_vbl_nmi/rom_singles/02-vbl_set_time.nes", "a read on the very dot the vertical blank begins should hide it");
+knownToFail("ppu_vbl_nmi/rom_singles/05-nmi_timing.nes", "the NMI is taken between instructions, not on its exact cycle");
 
 // Sound.
 passes("apu_test/rom_singles/1-len_ctr.nes", "note lengths count down");
@@ -184,6 +185,9 @@ knownToFail("apu_test/rom_singles/6-irq_flag_timing.nes", "the metronome raises 
 passes("apu_test/rom_singles/7-dmc_basics.nes", "the fifth voice");
 passes("apu_test/rom_singles/8-dmc_rates.nes", "the fifth voice's sixteen speeds");
 
-// Board 4.
-knownToFail("mmc3_test_2/rom_singles/1-clocking.nes", "the line counter is ticked once per line, not by the address wire");
-knownToFail("mmc3_test_2/rom_singles/2-details.nes", "the line counter is ticked once per line, not by the address wire");
+// Board 4, whose counter is ticked by an address wire.
+passes("mmc3_test_2/rom_singles/1-clocking.nes", "board 4 counts rises of the address wire");
+passes("mmc3_test_2/rom_singles/2-details.nes", "board 4's counter reloads and stops");
+passes("mmc3_test_2/rom_singles/3-A12_clocking.nes", "board 4's counter can be ticked by hand");
+passes("mmc3_test_2/rom_singles/5-MMC3.nes", "board 4 behaves like the common revision of the chip");
+knownToFail("mmc3_test_2/rom_singles/4-scanline_timing.nes", "the processor notices an interrupt a few dots early");

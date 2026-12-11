@@ -26,11 +26,12 @@ const wanted = [
   "blargg_ppu_tests_2005.09.15b/vbl_clear_time.nes",
   "ppu_vbl_nmi/rom_singles/01-vbl_basics.nes",
   "ppu_vbl_nmi/rom_singles/02-vbl_set_time.nes",
+  "ppu_vbl_nmi/rom_singles/03-vbl_clear_time.nes",
+  "ppu_vbl_nmi/rom_singles/05-nmi_timing.nes",
   "apu_test/rom_singles/1-len_ctr.nes",
   "apu_test/rom_singles/2-len_table.nes",
   ...["3-irq_flag", "4-jitter", "5-len_timing", "6-irq_flag_timing", "7-dmc_basics", "8-dmc_rates"].map(name => "apu_test/rom_singles/" + name + ".nes"),
-  "mmc3_test_2/rom_singles/1-clocking.nes",
-  "mmc3_test_2/rom_singles/2-details.nes",
+  ...["1-clocking", "2-details", "3-A12_clocking", "4-scanline_timing", "5-MMC3"].map(name => "mmc3_test_2/rom_singles/" + name + ".nes"),
 ];
 
 (async () => {
