@@ -3,13 +3,14 @@
 //
 //   node weave.js nes.lit.md
 //
-// writes  index.html  (the book, with the emulator running inside it)
-//    and  nes.js      (only the code blocks, for use without a browser)
+// writes  index.html   (the book, with the emulator running inside it)
+//         nes.js       (only the machine's code blocks, for use without a browser)
+//    and  nes.test.js  (only the test blocks: run it with `node --test nes.test.js`)
 //
 // No dependencies. The Markdown understood here is the small subset the book uses:
 // headings, paragraphs, lists, tables, fenced code, raw HTML blocks, and inline
 // `code`, **bold**, *italic*, [links](https://...). A fence opened with ```js is part of the emulator.
-// ```js host is part of the web page only. A trailing #name labels a block so that
+// ```js host is part of the web page only. ```js test is part of the tests only. A trailing #name labels a block so that
 // prose can refer to it as §#name. A block opened with ```js replaces #name takes the
 // place of the earlier block with that label: the book shows both, the program gets
 // only the later one.
@@ -28,12 +29,12 @@ for (let i = 0; i < source.length; ) {
   const text = source[i];
   if (text.trim() === "") { i++; continue; }
 
-  const fence = text.match(/^```(\w*)\s*(host)?\s*(?:#(\w+))?\s*(?:replaces\s+#(\w+))?\s*$/);
+  const fence = text.match(/^```(\w*)\s*(host|test)?\s*(?:#(\w+))?\s*(?:replaces\s+#(\w+))?\s*$/);
   if (fence) {
     const body = [];
     for (i++; i < source.length && !source[i].startsWith("```"); i++) body.push(source[i]);
     i++;
-    blocks.push({ type: "code", language: fence[1], host: !!fence[2], label: fence[3], replaces: fence[4], code: body.join("\n") });
+    blocks.push({ type: "code", language: fence[1], host: fence[2] === "host", test: fence[2] === "test", label: fence[3], replaces: fence[4], code: body.join("\n") });
     continue;
   }
 
@@ -80,11 +81,14 @@ for (const block of blocks) {
 // ---------- tangle ----------
 
 const live = blocks.filter(b => b.type === "code" && b.language === "js" && !b.replacedBy);
-const machine = live.filter(b => !b.host).map(b => b.code).join("\n\n");
-const everything = live.map(b => b.code).join("\n\n");
+const join = chosen => chosen.map(b => b.code).join("\n\n");
+const machine = join(live.filter(b => !b.host && !b.test));
+const page = join(live.filter(b => !b.test));
+const tests = join(live.filter(b => b.test));
 
-const exportsLine = "\n\nif (typeof module !== \"undefined\") module.exports = { insertCartridge, pressReset, runFrame, step, hold, read, write, runSound, runPictureChip, beam, cpu, ppu, screen, samples, memory, instructions, demoCartridge, chooseRegion, batteryMemory, getBoard: () => board };\n";
-fs.writeFileSync(path.join(outDir, "nes.js"), "\"use strict\";\n// Tangled from " + path.basename(sourcePath) + ". Do not edit: edit the book.\n\n" + machine + exportsLine);
+const banner = "\"use strict\";\n// Tangled from " + path.basename(sourcePath) + ". Do not edit: edit the book.\n\n";
+fs.writeFileSync(path.join(outDir, "nes.js"), banner + machine + "\n");
+fs.writeFileSync(path.join(outDir, "nes.test.js"), banner + tests + "\n");
 
 // ---------- weave ----------
 
@@ -151,7 +155,8 @@ for (let n = 0; n < blocks.length; n++) {
   else if (block.type === "code" && block.language === "js") {
     const other = block.replacedBy || block.replacing;
     const fate = other ? "<a class=\"chunk-fate\" href=\"#s" + other.number + "\">" + (block.replacedBy ? "replaced by" : "replaces") + " §" + other.number + "</a>" : "";
-    body.push("<div class=\"chunk" + (block.host ? " host" : "") + (block.replacedBy ? " replaced" : "") + "\" id=\"s" + block.number + "\"><div class=\"chunk-margin\">" + fate + "<a class=\"chunk-no\" href=\"#s" + block.number + "\">§" + block.number + (block.host ? "<span>host</span>" : "") + "</a></div><pre><code>" + highlight(block.code) + "</code></pre></div>");
+    const side = block.host ? "host" : block.test ? "test" : "";
+    body.push("<div class=\"chunk" + (side ? " " + side : "") + (block.replacedBy ? " replaced" : "") + "\" id=\"s" + block.number + "\"><div class=\"chunk-margin\">" + fate + "<a class=\"chunk-no\" href=\"#s" + block.number + "\">§" + block.number + (side ? "<span>" + side + "</span>" : "") + "</a></div><pre><code>" + highlight(block.code) + "</code></pre></div>");
   }
   else if (block.type === "code") body.push("<pre class=\"plain\"><code>" + escape(block.code) + "</code></pre>");
 }
@@ -161,13 +166,13 @@ const contents = chapters.map(c => "<li><a href=\"#" + c.id + "\"><span>" + (c.c
 const lineCount = machine.split("\n").filter(row => row.trim() !== "").length;
 
 const template = fs.readFileSync(path.join(__dirname, "template.html"), "utf8");
-const page = template
+const html = template
   .split("{{title}}").join(escape(title))
   .split("{{subtitle}}").join(inline(subtitle))
   .replace("{{contents}}", () => contents)
   .replace("{{stats}}", () => sectionNumber + " blocks of code · " + lineCount + " lines of machine")
   .replace("{{body}}", () => body.join("\n"))
-  .replace("{{script}}", () => "(function () {\n\"use strict\";\n" + everything + "\n})();");
-fs.writeFileSync(path.join(outDir, "index.html"), page);
+  .replace("{{script}}", () => "(function () {\n\"use strict\";\n" + page + "\n})();");
+fs.writeFileSync(path.join(outDir, "index.html"), html);
 
-console.log("wove index.html and tangled nes.js: " + sectionNumber + " blocks, " + lineCount + " lines of machine, " + chapters.length + " chapters");
+console.log("wove index.html, tangled nes.js and nes.test.js: " + sectionNumber + " blocks, " + lineCount + " lines of machine, " + chapters.length + " chapters");

@@ -7,8 +7,10 @@
   "scripts": {
     "build": "node weave.js nes.lit.md",
     "site": "node weave.js nes.lit.md && mkdir -p site && cp index.html site/",
-    "roms": "node scripts/fetch-roms.js",
-    "test": "node --test test/machine.test.js"
+    "roms": "node weave.js nes.lit.md && node nes.test.js --fetch",
+    "test": "node weave.js nes.lit.md && node --test nes.test.js"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }

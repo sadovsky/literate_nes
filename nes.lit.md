@@ -222,7 +222,7 @@ And it has six *flags*, single bits that remember something about the last thing
 const cpu = {
   a: 0, x: 0, y: 0,
   pc: 0,
-  sp: 0xFD,
+  sp: 0,
   carry: false, zero: false, negative: false, overflow: false,
   decimal: false,
   interruptsOff: true,
@@ -241,7 +241,7 @@ When you press the power button, the processor does not start at address zero. I
 
 ```js
 function wakeProcessor() {
-  cpu.sp = 0xFD;
+  cpu.sp = (cpu.sp - 3) & 0xFF;
   cpu.interruptsOff = true;
   cpu.nmiWaiting = cpu.willInterrupt = false;
   cpu.pc = readWord(0xFFFC);
@@ -845,7 +845,7 @@ function paletteSlot(address) {
 
 The 64 colours themselves were never specified as red, green and blue. The chip produces a television signal directly, and the colour you see depends on the television. This table is one widely used measurement of what came out.
 
-```js
+```js #television
 const television = [
   0x666666, 0x002A88, 0x1412A7, 0x3B00A4, 0x5C007E, 0x6E0040, 0x6C0600, 0x561D00,
   0x333500, 0x0B4800, 0x005200, 0x004F08, 0x00404D, 0x000000, 0x000000, 0x000000,
@@ -859,6 +859,9 @@ const television = [
 
 // The same colours, repacked the way a browser canvas wants them.
 const colours = Uint32Array.from(television, rgb => 0xFF000000 | ((rgb & 0xFF) << 16) | (rgb & 0xFF00) | (rgb >> 16));
+```
+
+```js
 const screen = new Uint32Array(256 * 240);
 ```
 
@@ -1268,10 +1271,9 @@ function latchControllers(value) {
 
 function readController(which) {
   const pad = controllers[which];
-  if (latchOpen) return 0x40 | (pad.held & 1);
-  const bit = pad.cells & 1;
-  pad.cells = (pad.cells >> 1) | 0x80;
-  return 0x40 | bit;
+  let bit = pad.held & 1;                              // while the latch is open, the first cell just follows button A
+  if (!latchOpen) { bit = pad.cells & 1; pad.cells = (pad.cells >> 1) | 0x80; }
+  return 0x40 | bit | (which === 1 ? readGun() : 0);
 }
 
 function hold(button, isDown, which = 0) {
@@ -1340,7 +1342,9 @@ function sweepTarget(pulse) {
   if (!pulse.sweepDown) return pulse.period + change;
   return Math.max(0, pulse.period - change - (pulse === pulses[0] ? 1 : 0));
 }
+```
 
+```js #mix
 function mix() {
   let square = 0;
   for (const pulse of pulses) {
@@ -1628,6 +1632,24 @@ function soundWantsInterrupt() { return metronomeInterrupt || sampler.interrupt;
 This is the function `step` asks in §#step before every instruction.
 
 One piece of the real chip is left out here. On a console, the height of the fifth voice changes how loud the triangle and noise voices are, because all three share one output and it is not a straight line. Some games lean on this and hold the height high to turn the drums down. Our mixer in the last chapter adds the voices in a straight line, so that effect is missing.
+
+### TODO the bend
+
+```js replaces #mix
+function mix() {
+  let square = 0;
+  for (const pulse of pulses) {
+    const audible = pulse.length > 0 && pulse.period >= 8 && sweepTarget(pulse) <= 0x7FF;
+    if (audible && dutyShapes[pulse.duty][pulse.step]) square += loudness(pulse);
+  }
+  const hiss = noise.length > 0 && !(noise.shifter & 1) ? loudness(noise) : 0;
+  const others = triangleShape[triangle.step] / 8227 + hiss / 12241 + sampler.level / 22638;
+
+  return (square ? 95.88 / (8128 / square + 100) : 0)
+       + (others ? 159.79 / (1 / others + 100) : 0)
+       + board.voice();
+}
+```
 
 
 ## Bigger cartridges
@@ -2480,7 +2502,7 @@ The tint switches each pick a third of the wave's cycle and pull the signal down
 
 We do not model the wave. We keep eight colour tables, one for each combination of the three tints: the plain one from before, and seven copies with the right primaries dimmed by a quarter.
 
-```js replaces #colour
+```js #tints replaces #colour
 const tints = [colours];
 for (let tint = 1; tint < 8; tint++) {
   const red = tint & 6 ? 0.75 : 1, green = tint & 5 ? 0.75 : 1, blue = tint & 3 ? 0.75 : 1;
@@ -2499,6 +2521,52 @@ function colourOf(slot) {
 Because `colourOf` is asked afresh for every dot in `showDot`, a game can change the tint part-way down the screen and it takes hold on the very dot. The classic use is water: tint blue from a certain line down, and everything below it is under the surface, sprites and all, at no cost in palettes.
 
 European consoles wire the red and green switches the other way round. "Fifty hertz" deals with that.
+
+## Where the colours come from
+
+TODO prose
+
+```js replaces #television
+const lowVolts = [0.350, 0.518, 0.962, 1.550];
+const highVolts = [1.094, 1.506, 1.962, 1.962];
+const blackVolts = 0.518, whiteVolts = 1.962;
+
+function waveIsUp(hue, twelfth) { return (hue + twelfth + 8) % 12 < 6; }
+
+function colourFromSignal(number, tint) {
+  const hue = number & 15, row = hue > 13 ? 1 : number >> 4;
+  const high = hue > 12 ? lowVolts[row] : highVolts[row];
+  const low = hue === 0 ? highVolts[row] : lowVolts[row];
+
+  let brightness = 0, orange = 0, purple = 0;
+  for (let twelfth = 0; twelfth < 12; twelfth++) {
+    let volts = waveIsUp(hue, twelfth) ? high : low;
+    const dimmed = (tint & 1 && waveIsUp(12, twelfth)) || (tint & 2 && waveIsUp(4, twelfth)) || (tint & 4 && waveIsUp(8, twelfth));
+    if (dimmed) volts *= 0.746;
+    const level = (volts - blackVolts) / (whiteVolts - blackVolts) / 12;
+    brightness += level;
+    orange += level * Math.cos(Math.PI * twelfth / 6) * 1.6;
+    purple += level * Math.sin(Math.PI * twelfth / 6) * 1.6;
+  }
+
+  const channel = amount => Math.round(255 * Math.min(1, Math.max(0, amount)));
+  const red   = channel(brightness + 0.946882 * orange + 0.623557 * purple);
+  const green = channel(brightness - 0.274788 * orange - 0.635691 * purple);
+  const blue  = channel(brightness - 1.108545 * orange + 1.709007 * purple);
+  return 0xFF000000 | (blue << 16) | (green << 8) | red;
+}
+```
+
+```js replaces #tints
+const tints = [];
+for (let tint = 0; tint < 8; tint++)
+  tints.push(Uint32Array.from({ length: 64 }, (_, number) => colourFromSignal(number, tint)));
+
+function colourOf(slot) {
+  const keep = ppu.mask & 0x01 ? 0x30 : 0x3F;
+  return tints[ppu.mask >> 5][ppu.palette[slot] & keep];
+}
+```
 
 ## Fifty hertz
 
@@ -2578,6 +2646,28 @@ A game written for sixty frames a second and run at fifty is slow: everything th
 
 The difference that breaks games outright is the vertical blank. Seventy lines against twenty is three and a half times as long with the beam off, which is three and a half times as much work a game can do on the picture each frame. A game written in Europe that uses all of that time will run out of it on an American console and scribble on the screen. Some of the games with a reputation for being glitchy in emulators are only being run on the wrong console.
 
+## The light gun and a second player
+
+TODO prose
+
+```js
+const gun = { pluggedIn: false, x: 0, y: 0, trigger: false };
+
+function gunSeesLight() {
+  runPictureChip();
+  const linesSince = beam.y - gun.y;
+  const beamHasPassed = linesSince > 0 || (linesSince === 0 && beam.dot > gun.x);
+  if (!beamHasPassed || linesSince > 20) return false;
+  const colour = screen[gun.y * 256 + gun.x];
+  return (colour & 0xFF) + ((colour >> 8) & 0xFF) + ((colour >> 16) & 0xFF) > 600;
+}
+
+function readGun() {
+  if (!gun.pluggedIn) return 0;
+  return (gunSeesLight() ? 0 : 0x08) | (gun.trigger ? 0x10 : 0);
+}
+```
+
 ## Turning it on
 
 Inserting a cartridge builds its board, decides which of the two consoles it wants, clears the console's memory, and wakes the processor. If the cartridge has a battery and a saved game is handed in with it, the save goes back into its memory first; the chapter after this one says where saves are kept. From then on, calling `runFrame` sixty times a second is the whole job.
@@ -2595,17 +2685,24 @@ function insertCartridge(file, savedGame) {
   ppu.control = ppu.mask = ppu.status = 0;
   ppu.camera = ppu.nextCamera = ppu.fineX = 0;
   ppu.halfWritten = false;
-  writeSoundChip(0x4015, 0);
-  writeSoundChip(0x4017, 0);
+  wakeSoundChip(0);
   Object.assign(sampler, { level: 0, interrupt: false, hasByte: false, silent: true, bitsLeft: 8 });
+  cpu.a = cpu.x = cpu.y = cpu.sp = 0;
   cpu.stolenCycles = cpu.clock = soundDone = 0;
   beam.y = beam.dot = beam.dotsDone = 0;
   wakeProcessor();
 }
 
+function wakeSoundChip(metronomeSetting) {
+  writeSoundChip(0x4015, 0);
+  writeSoundChip(0x4017, metronomeSetting);
+  metronomeInterrupt = false;
+  beatTimer += 10;                                     // the sound chip is awake about ten cycles before the processor
+}
+
 function pressReset() {
   ppu.control = ppu.mask = 0;
-  writeSoundChip(0x4015, 0);
+  wakeSoundChip((fiveBeats ? 0x80 : 0) | (metronomeIsQuiet ? 0x40 : 0));
   wakeProcessor();
 }
 ```
@@ -2803,6 +2900,84 @@ addEventListener("pagehide", keepSave);
 A real cartridge saves at the instant the game writes, because the write *is* the save. We look every three seconds and once more as the page closes, and write only if something changed. Some browsers refuse the store altogether, in a private window for instance. Then the battery is flat, and the game plays on without it.
 
 `loadFile` in the last chapter calls `recallSave` before it inserts a cartridge. The save never leaves your browser, and nothing but this page can read it.
+
+## Stopping time
+
+TODO prose
+
+```js
+function parts() {
+  return {
+    memory, cpu, ppu, beam, pulses, triangle, noise, sampler, shortlist,
+    saveMemory: cartridge.saveMemory,
+    pictures: cartridge.picturesCanChange ? cartridge.pictures : [],
+    programWindow: board.programWindow, pictureWindow: board.pictureWindow,
+  };
+}
+
+function freeze() {
+  return structuredClone({
+    region, parts: parts(), wiring: board.mirroring, asking: board.wantsInterrupt, private: board.freeze(),
+    loose: [controllers[0].cells, controllers[1].cells, latchOpen,
+            beat, beatTimer, fiveBeats, metronomeInterrupt, metronomeIsQuiet, soundDone, sampleClock, evenCycle,
+            frameIsOdd, wireIsHigh, blankIsQuiet, shortlisted, zeroIsListed, overflowAt],
+  });
+}
+
+function pour(from, into) {
+  for (const key in from) {
+    if (ArrayBuffer.isView(from[key])) into[key].set(from[key]);
+    else if (typeof from[key] === "object" && from[key] !== null) pour(from[key], into[key]);
+    else into[key] = from[key];
+  }
+}
+
+function thaw(frozen) {
+  const moment = structuredClone(frozen);
+  chooseRegion(moment.region);
+  pour(moment.parts, parts());
+  board.mirroring = moment.wiring;
+  board.wantsInterrupt = moment.asking;
+  board.thaw(moment.private);
+  [controllers[0].cells, controllers[1].cells, latchOpen,
+   beat, beatTimer, fiveBeats, metronomeInterrupt, metronomeIsQuiet, soundDone, sampleClock, evenCycle,
+   frameIsOdd, wireIsHigh, blankIsQuiet, shortlisted, zeroIsListed, overflowAt] = moment.loose;
+  lineIsStale = true;
+}
+```
+
+## Looking inside
+
+TODO prose
+
+```js
+const operandShapes = {
+  imm: "#$nn", zp: "$nn", zpx: "$nn,X", zpy: "$nn,Y", izx: "($nn,X)", izy: "($nn),Y",
+  abs: "$nnnn", abx: "$nnnn,X", aby: "$nnnn,Y", ind: "($nnnn)", rel: "$nnnn", acc: "A",
+};
+const simpleModes = { 0x20: "abs", 0x4C: "abs", 0x6C: "ind", 0x93: "izy", 0x9B: "aby", 0x9C: "abx", 0x9E: "aby", 0x9F: "aby" };
+
+function peek(address) {
+  if (address < 0x2000) return memory[address & 0x07FF];
+  return address < 0x4020 ? 0 : board.cpuRead(address);
+}
+
+function describe(address) {
+  const opcode = peek(address);
+  const instruction = instructions[opcode];
+  if (!instruction) return { text: "???", length: 1 };
+
+  const mode = instruction.kind === "branch" ? "rel" : instruction.mode || simpleModes[opcode];
+  const shape = mode ? operandShapes[mode] : "";
+  const length = 1 + (shape.match(/nn/g) || []).length - (mode === "rel" ? 1 : 0);
+  const hex = (value, digits) => value.toString(16).toUpperCase().padStart(digits, "0");
+
+  let operand = length === 3 ? peek(address + 1) | (peek(address + 2) << 8) : peek(address + 1);
+  if (mode === "rel") operand = (address + 2 + (operand < 0x80 ? operand : operand - 256)) & 0xFFFF;
+  const written = shape.replace(/n+/, digits => hex(operand, digits.length));
+  return { text: (instruction.name + " " + written).trim(), length };
+}
+```
 
 ## Appendix: a cartridge of our own
 
@@ -3088,6 +3263,687 @@ The last block of the book pushes the cartridge in and lets the clock run. This 
 insertCartridge(demoCartridge());
 playing = true;
 ```
+
+## How we know it works
+
+A book can read well and be wrong on every page. A program cannot hide that way: it runs or it does not. So the claims this book makes about the machine are checked by running it, and the checks are part of the book. Blocks marked *test* are left out of the emulator and out of this page's script. The weaver collects them into a third file, and one command runs them all.
+
+Two kinds of check follow. The first kind needs nothing but the book. The second kind uses cartridges written by the people who took real consoles apart: small programs that poke at one corner of the hardware and report whether it answered the way a console does. Nearly every sentence in this book that says *exactly* is backed by one of them.
+
+### The machine hands itself over
+
+First the tests need a way in. This is the last block of the machine. Where there is something called `module` to receive it, which is true when the file is loaded by Node and false in a browser, the machine hands over the functions and tables a test will want to reach.
+
+```js
+if (typeof module !== "undefined") module.exports = {
+  insertCartridge, pressReset, runFrame, step, hold, read, write, runSound, runPictureChip, chooseRegion,
+  batteryMemory, freeze, thaw, describe, demoCartridge,
+  cpu, ppu, beam, gun, memory, screen, samples, instructions, tints,
+  getBoard: () => board,
+};
+```
+
+### A fresh machine every time
+
+The machine keeps its state in plain variables, so two tests sharing one copy would trip over each other. Each test loads the file anew.
+
+```js test
+const test = require("node:test");
+const assert = require("node:assert");
+const fs = require("node:fs");
+const path = require("node:path");
+
+const romDir = path.join(__dirname, "roms");
+const fetching = process.argv.includes("--fetch");
+const wanted = [];                                      // every community cartridge the tests name
+const check = fetching ? () => {} : test;
+
+function freshMachine() {
+  const file = path.join(__dirname, "nes.js");
+  delete require.cache[require.resolve(file)];
+  return require(file);
+}
+
+function rom(name) {
+  const file = path.join(romDir, name);
+  return fs.existsSync(file) ? new Uint8Array(fs.readFileSync(file)) : null;
+}
+```
+
+The same file has a second job. Run with `--fetch` it tests nothing and downloads the cartridges instead; that is what `fetching` and `wanted` are for, and the last block of this chapter does it.
+
+### The book on its own
+
+The first test is about the weaver: the page must hold the whole machine, and the bare machine must hold none of the page.
+
+```js test
+check("the book weaves a page that contains the whole machine", () => {
+  const page = fs.readFileSync(path.join(__dirname, "index.html"), "utf8");
+  assert.ok(!/\{\{\w+\}\}/.test(page), "a template slot was left unfilled");
+  assert.ok(page.includes("function runFrame()"));
+  assert.ok(page.includes("insertCartridge(demoCartridge());"), "the host blocks are in the page");
+  assert.ok(!page.slice(page.lastIndexOf("<script>")).includes("freshMachine"), "test code leaked into the page's script");
+  const machine = fs.readFileSync(path.join(__dirname, "nes.js"), "utf8");
+  assert.ok(!machine.includes("document."), "host code leaked into nes.js");
+});
+```
+
+Then the appendix cartridge, which uses a little of everything.
+
+```js test
+check("the appendix cartridge draws a wall, bounces a ball and beeps", () => {
+  const nes = freshMachine();
+  nes.insertCartridge(nes.demoCartridge());
+  for (let frame = 0; frame < 10; frame++) nes.runFrame();
+
+  const colours = new Set(nes.screen);
+  assert.ok(colours.size >= 4, "expected bricks and a ball, saw " + colours.size + " colours");
+  const before = [nes.memory[0], nes.memory[1]];
+  nes.runFrame();
+  assert.notDeepStrictEqual([nes.memory[0], nes.memory[1]], before, "the ball did not move");
+
+  nes.samples.length = 0;
+  for (let frame = 0; frame < 200; frame++) nes.runFrame();        // long enough to reach a wall
+  assert.ok(Math.abs(nes.samples.length - 200 * 44100 / 60.0988) < 50, "wrong number of samples");
+  let quietest = Infinity, loudest = -Infinity;
+  for (const sample of nes.samples) { quietest = Math.min(quietest, sample); loudest = Math.max(loudest, sample); }
+  assert.ok(loudest - quietest > 0.01, "no beep was heard");
+});
+
+check("the direction pad steers the ball", () => {
+  const nes = freshMachine();
+  nes.insertCartridge(nes.demoCartridge());
+  for (let frame = 0; frame < 5; frame++) nes.runFrame();
+  nes.hold("left", true);
+  for (let frame = 0; frame < 3; frame++) nes.runFrame();
+  assert.strictEqual(nes.memory[2], 0xFF, "direction should be leftward");
+});
+
+check("a board the book has not built is refused by name", () => {
+  const nes = freshMachine();
+  const file = nes.demoCartridge();
+  file[6] = 0x30; file[7] = 0x60;                                   // board 99
+  assert.throws(() => nes.insertCartridge(file), /board 99/);
+});
+```
+
+Colour next. The grey switch must leave only greys, a tint must dim the other two primaries and spare its own, and the colours worked out from the signal in "Where the colours come from" must agree with the table that chapter set out to explain. The test reads that table out of the book's own source, because the table is no longer in the program.
+
+```js test
+const channels = colour => [colour & 0xFF, (colour >> 8) & 0xFF, (colour >> 16) & 0xFF];
+
+check("the mask byte can drain the colour or tint the picture", () => {
+  const nes = freshMachine();
+  nes.insertCartridge(nes.demoCartridge());
+  for (let frame = 0; frame < 5; frame++) nes.runFrame();
+  const plain = channels(nes.screen[100 * 256 + 100]);
+  assert.ok(Math.abs(plain[0] - plain[2]) > 20, "the brick should be a colour to begin with");
+
+  nes.write(0x2001, 0x1F);                                          // grey
+  nes.runFrame(); nes.runFrame();
+  for (const colour of new Set(nes.screen)) {
+    const [red, green, blue] = channels(colour);
+    assert.ok(Math.abs(red - green) <= 1 && Math.abs(green - blue) <= 1, "not grey: " + [red, green, blue]);
+  }
+
+  nes.write(0x2001, 0x9E);                                          // tint blue
+  nes.runFrame(); nes.runFrame();
+  const tinted = channels(nes.screen[100 * 256 + 100]);
+  assert.ok(tinted[0] < plain[0] * 0.9 && tinted[1] < plain[1] * 0.9, "red and green should dim: " + tinted + " from " + plain);
+
+  const white = channels(nes.tints[0][0x30]), dimmed = channels(nes.tints[7][0x30]);
+  assert.ok(dimmed.every((level, n) => level < white[n] * 0.8), "all three tints together should only darken");
+});
+
+check("the colours worked out from the signal match the table they replaced", () => {
+  const nes = freshMachine();
+  const book = fs.readFileSync(path.join(__dirname, "nes.lit.md"), "utf8");
+  const table = book.match(/const television = \[([^\]]+)\]/)[1].split(",").filter(entry => entry.trim()).map(Number);
+  assert.strictEqual(table.length, 64);
+  let worst = 0;
+  for (let number = 0; number < 64; number++) {
+    if ((number & 15) > 13) continue;                               // the two black columns
+    const ours = channels(nes.tints[0][number]);
+    const theirs = [table[number] >> 16, (table[number] >> 8) & 0xFF, table[number] & 0xFF];
+    for (let n = 0; n < 3; n++) worst = Math.max(worst, Math.abs(ours[n] - theirs[n]));
+  }
+  assert.ok(worst <= 6, "worst difference was " + worst + " out of 255");
+});
+```
+
+Time. A frame must last the right number of processor cycles on both consoles, and make the right number of sound samples. With the picture switched on, the American chip drops one dot from every other frame, so its frames average half a cycle rather than two thirds over 29,780.
+
+```js test
+check("a frame is the right length on both consoles", () => {
+  const nes = freshMachine();
+  for (const [region, cycles, samples] of [["america", 29780.5, 733.8], ["europe", 33247.5, 881.9]]) {
+    nes.insertCartridge(nes.demoCartridge());
+    nes.chooseRegion(region);
+    nes.runFrame();
+    const before = nes.cpu.clock;
+    nes.samples.length = 0;
+    for (let frame = 0; frame < 100; frame++) nes.runFrame();
+    assert.ok(Math.abs((nes.cpu.clock - before) / 100 - cycles) < 0.1, region + ": " + (nes.cpu.clock - before) / 100 + " cycles a frame");
+    assert.ok(Math.abs(nes.samples.length / 100 - samples) < 0.5, region + ": " + nes.samples.length / 100 + " samples a frame");
+  }
+});
+
+check("a cartridge can say it wants the European console", () => {
+  const nes = freshMachine();
+  const count = () => { nes.runFrame(); const before = nes.cpu.clock; nes.runFrame(); return nes.cpu.clock - before; };
+  const file = nes.demoCartridge();
+  file[9] = 1;                                                      // the old header's one bit
+  nes.insertCartridge(file);
+  assert.ok(count() > 33000);
+  file[9] = 0; file[7] = 0x08; file[12] = 1;                        // the new header's byte
+  nes.insertCartridge(file);
+  assert.ok(count() > 33000);
+  nes.insertCartridge(nes.demoCartridge());
+  assert.ok(count() < 30000);
+});
+```
+
+### Cartridges made for the test
+
+Most boards cannot be tested with the appendix cartridge, which is too small to have banks. So the tests build their own: every 8K of program is filled with its own bank number, and every 1K of pictures likewise. Read any address and the byte that comes back says which bank is showing there.
+
+```js test
+function numberedCartridge(boardNumber, programBanks, pictureBanks) {
+  const file = new Uint8Array(16 + programBanks * 8192 + pictureBanks * 1024);
+  file.set([0x4E, 0x45, 0x53, 0x1A, programBanks / 2, pictureBanks / 8, (boardNumber & 15) << 4, boardNumber & 0xF0]);
+  for (let bank = 0; bank < programBanks; bank++) file.fill(bank, 16 + bank * 8192, 16 + (bank + 1) * 8192);
+  for (let bank = 0; bank < pictureBanks; bank++) file.fill(bank, 16 + programBanks * 8192 + bank * 1024, 16 + programBanks * 8192 + (bank + 1) * 1024);
+  return file;
+}
+
+function showing(nes) {
+  return {
+    program: [0x8000, 0xA000, 0xC000, 0xE000].map(address => nes.read(address)),
+    pictures: [0, 1, 2, 3, 4, 5, 6, 7].map(window => nes.getBoard().ppuRead(window * 1024)),
+    mirroring: nes.getBoard().mirroring,
+  };
+}
+
+check("a battery keeps its memory from one insertion to the next", () => {
+  const nes = freshMachine();
+  const file = numberedCartridge(0, 2, 8);
+  nes.insertCartridge(file);
+  assert.strictEqual(nes.batteryMemory(), null, "no battery, nothing to keep");
+
+  file[6] |= 0x02;
+  nes.insertCartridge(file);
+  nes.write(0x6000, 0x5A);
+  nes.write(0x7FFF, 0xA5);
+  const kept = Uint8Array.from(nes.batteryMemory());
+  assert.strictEqual(kept.length, 8192);
+
+  nes.insertCartridge(file);
+  assert.strictEqual(nes.read(0x6000), 0, "a fresh cartridge is blank");
+  nes.insertCartridge(file, kept);
+  assert.deepStrictEqual([nes.read(0x6000), nes.read(0x7FFF)], [0x5A, 0xA5]);
+});
+
+check("board 7 swaps all the program and picks one table", () => {
+  const nes = freshMachine();
+  nes.insertCartridge(numberedCartridge(7, 32, 0));
+  nes.write(0x8000, 0x13);
+  assert.deepStrictEqual(showing(nes).program, [12, 13, 14, 15]);
+  assert.strictEqual(showing(nes).mirroring, "high");
+  nes.write(0xFFFF, 0x00);
+  assert.deepStrictEqual(showing(nes).program, [0, 1, 2, 3]);
+  assert.strictEqual(showing(nes).mirroring, "low");
+});
+
+check("boards 11, 34 and 66 unpack one byte into program and pictures", () => {
+  let nes = freshMachine();
+  nes.insertCartridge(numberedCartridge(11, 16, 64));
+  nes.write(0x8000, 0x52);
+  assert.deepStrictEqual(showing(nes).program, [8, 9, 10, 11]);
+  assert.deepStrictEqual(showing(nes).pictures, [40, 41, 42, 43, 44, 45, 46, 47]);
+
+  nes = freshMachine();
+  nes.insertCartridge(numberedCartridge(66, 16, 32));
+  nes.write(0x8000, 0x31);
+  assert.deepStrictEqual(showing(nes).program, [12, 13, 14, 15]);
+  assert.deepStrictEqual(showing(nes).pictures, [8, 9, 10, 11, 12, 13, 14, 15]);
+
+  nes = freshMachine();
+  nes.insertCartridge(numberedCartridge(34, 16, 0));
+  nes.write(0x8000, 2);
+  assert.deepStrictEqual(showing(nes).program, [8, 9, 10, 11]);
+});
+
+check("board 71 listens only at the top of the address space", () => {
+  const nes = freshMachine();
+  nes.insertCartridge(numberedCartridge(71, 32, 0));
+  assert.deepStrictEqual(showing(nes).program, [0, 1, 30, 31]);
+  nes.write(0x8000, 5);
+  assert.deepStrictEqual(showing(nes).program, [0, 1, 30, 31]);
+  nes.write(0xC000, 5);
+  assert.deepStrictEqual(showing(nes).program, [10, 11, 30, 31]);
+});
+
+check("board 9 swaps sheets when the picture chip fetches tile $FD or $FE", () => {
+  const nes = freshMachine();
+  nes.insertCartridge(numberedCartridge(9, 16, 128));
+  assert.deepStrictEqual(showing(nes).program, [0, 13, 14, 15]);
+  nes.write(0xA000, 7);
+  assert.deepStrictEqual(showing(nes).program, [7, 13, 14, 15]);
+
+  nes.write(0xB000, 2); nes.write(0xC000, 3);                       // left half: sheet 2 after $FD, sheet 3 after $FE
+  nes.write(0xD000, 4); nes.write(0xE000, 5);                       // right half: sheet 4 after $FD, sheet 5 after $FE
+  const board = nes.getBoard();
+  board.ppuRead(0x0FD8); board.ppuRead(0x1FDB);
+  assert.deepStrictEqual(showing(nes).pictures, [8, 9, 10, 11, 16, 17, 18, 19]);
+  assert.strictEqual(board.ppuRead(0x1FE8), 19, "the magic tile itself comes from the old sheet");
+  assert.deepStrictEqual(showing(nes).pictures, [8, 9, 10, 11, 20, 21, 22, 23]);
+  board.ppuRead(0x0FE0);                                            // the wrong row of the tile: nothing happens
+  assert.deepStrictEqual(showing(nes).pictures, [8, 9, 10, 11, 20, 21, 22, 23]);
+  board.ppuRead(0x0FE8);
+  assert.deepStrictEqual(showing(nes).pictures, [12, 13, 14, 15, 20, 21, 22, 23]);
+
+  nes.write(0xF000, 1);
+  assert.strictEqual(board.mirroring, "horizontal");
+});
+```
+
+The boards that make sound need an ear. `pitch` lets the sound chip run for a while with the processor standing still, then counts how many times the output wave climbs through its middle. That is the note's frequency, and it can be compared with what the board's arithmetic says it should be. `cyclesUntilInterrupt` does the same for the boards' timers.
+
+```js test
+function pitch(nes, seconds) {
+  nes.samples.length = 0;
+  nes.cpu.clock += Math.round(1789773 * seconds);
+  nes.runSound();
+  const wave = nes.samples;
+  const middle = (Math.max(...wave) + Math.min(...wave)) / 2;
+  let climbs = 0;
+  for (let n = 1; n < wave.length; n++) if (wave[n - 1] < middle && wave[n] >= middle) climbs++;
+  return climbs / seconds;
+}
+
+function cyclesUntilInterrupt(nes) {
+  for (let cycles = 1; cycles < 100000; cycles++) {
+    nes.cpu.clock++;
+    nes.runSound();
+    if (nes.getBoard().wantsInterrupt) return cycles;
+  }
+  return Infinity;
+}
+
+check("boards 24 and 26 swap banks, count, and play three more voices", () => {
+  const nes = freshMachine();
+  nes.insertCartridge(numberedCartridge(24, 32, 64));
+  nes.write(0x8000, 3); nes.write(0xC000, 9);
+  assert.deepStrictEqual(showing(nes).program, [6, 7, 9, 31]);
+  nes.write(0xD002, 40); nes.write(0xE003, 50);
+  assert.deepStrictEqual([showing(nes).pictures[2], showing(nes).pictures[7]], [40, 50]);
+  nes.write(0xB003, 0x0C);
+  assert.strictEqual(showing(nes).mirroring, "high");
+
+  nes.write(0x9000, 0x7F); nes.write(0x9001, 0xFF); nes.write(0x9002, 0x81);      // a pulse of period 511
+  assert.ok(Math.abs(pitch(nes, 0.5) - 1789773 / (16 * 512)) < 3, "the pulse is out of tune");
+  nes.write(0x9002, 0x01);
+  nes.write(0xB000, 0x20); nes.write(0xB001, 0xFF); nes.write(0xB002, 0x81);      // a sawtooth of period 511
+  assert.ok(Math.abs(pitch(nes, 0.5) - 1789773 / (14 * 512)) < 3, "the sawtooth is out of tune");
+
+  nes.write(0xF000, 0xF0); nes.write(0xF001, 0x06);                 // count 16 cycles
+  assert.strictEqual(cyclesUntilInterrupt(nes), 16);
+  nes.write(0xF002, 0);
+  assert.ok(!nes.getBoard().wantsInterrupt, "the board should let go when told");
+  nes.write(0xF000, 0xFE); nes.write(0xF001, 0x02);                 // count 2 lines
+  assert.ok(Math.abs(cyclesUntilInterrupt(nes) - 2 * 341 / 3) <= 1);
+
+  const crossed = freshMachine();
+  crossed.insertCartridge(numberedCartridge(26, 32, 64));
+  crossed.write(0xD001, 40);
+  assert.strictEqual(showing(crossed).pictures[2], 40, "board 26 has two address wires crossed");
+});
+
+check("board 69 swaps banks, counts cycles, and plays three more voices", () => {
+  const nes = freshMachine();
+  nes.insertCartridge(numberedCartridge(69, 32, 64));
+  const set = (choice, value) => { nes.write(0x8000, choice); nes.write(0xA000, value); };
+  set(9, 5); set(10, 6); set(11, 7);
+  assert.deepStrictEqual(showing(nes).program, [5, 6, 7, 31]);
+  set(3, 33);
+  assert.strictEqual(showing(nes).pictures[3], 33);
+  set(8, 0x04);
+  assert.strictEqual(nes.read(0x6000), 4, "program at $6000");
+  set(8, 0xC0);
+  nes.write(0x6000, 0x77);
+  assert.strictEqual(nes.read(0x6000), 0x77, "memory at $6000");
+  set(12, 3);
+  assert.strictEqual(showing(nes).mirroring, "high");
+
+  set(14, 0x10); set(15, 0x00); set(13, 0x81);
+  assert.strictEqual(cyclesUntilInterrupt(nes), 17);
+  set(13, 0x00);
+  assert.ok(!nes.getBoard().wantsInterrupt);
+
+  const sound = (register, value) => { nes.write(0xC000, register); nes.write(0xE000, value); };
+  sound(0, 0x00); sound(1, 0x01); sound(7, 0x3E); sound(8, 0x0F);   // the first tone, period 256, full volume
+  assert.ok(Math.abs(pitch(nes, 0.5) - 1789773 / (32 * 256)) < 3, "the tone is out of tune");
+});
+```
+
+Board 5 gets the appendix cartridge with a different number in its header. The bouncing ball does not know what board it is on, so once the three registers that put the program in place are set by hand, the game runs as before, and the test can try the board's tricks on a real picture.
+
+```js test
+function demoOnBoard5(nes) {
+  const file = nes.demoCartridge();
+  file[6] = 0x50;
+  nes.insertCartridge(file);
+  nes.write(0x5114, 0x80); nes.write(0x5115, 0x81); nes.write(0x5116, 0x80);
+  for (let frame = 0; frame < 5; frame++) nes.runFrame();
+}
+
+check("board 5 rearranges program, memory and pictures four ways each", () => {
+  const nes = freshMachine();
+  nes.insertCartridge(numberedCartridge(5, 64, 256));
+  assert.strictEqual(nes.read(0xE000), 63, "the last bank is at the top when the power comes on");
+  nes.write(0x5100, 3); nes.write(0x5114, 0x85); nes.write(0x5115, 0x86); nes.write(0x5116, 0x87); nes.write(0x5117, 0x88);
+  assert.deepStrictEqual(showing(nes).program, [5, 6, 7, 8]);
+  nes.write(0x5100, 2); nes.write(0x5115, 0x8A);
+  assert.deepStrictEqual(showing(nes).program, [10, 11, 7, 8]);
+  nes.write(0x5100, 1); nes.write(0x5117, 0x8D);
+  assert.deepStrictEqual(showing(nes).program, [10, 11, 12, 13]);
+  nes.write(0x5100, 0); nes.write(0x5117, 0x96);
+  assert.deepStrictEqual(showing(nes).program, [20, 21, 22, 23]);
+
+  nes.write(0x5100, 3); nes.write(0x5114, 0x02);
+  nes.write(0x8000, 0xAB);
+  assert.strictEqual(nes.read(0x8000), 0xAB, "memory in a program window");
+  nes.write(0x5113, 2);
+  assert.strictEqual(nes.read(0x6000), 0xAB, "the same memory seen at $6000");
+
+  nes.write(0x5205, 200); nes.write(0x5206, 150);
+  assert.strictEqual(nes.read(0x5205) | (nes.read(0x5206) << 8), 30000, "the multiplier");
+
+  nes.write(0x5101, 3);
+  for (let n = 0; n < 8; n++) nes.write(0x5120 + n, 10 + n);
+  assert.deepStrictEqual(showing(nes).pictures, [10, 11, 12, 13, 14, 15, 16, 17]);
+  for (let n = 0; n < 4; n++) nes.write(0x5128 + n, 30 + n);
+  assert.deepStrictEqual(showing(nes).pictures, [30, 31, 32, 33, 30, 31, 32, 33], "the set written last is the one in use");
+  nes.write(0x5101, 1); nes.write(0x5123, 2); nes.write(0x5127, 3);
+  assert.deepStrictEqual(showing(nes).pictures, [8, 9, 10, 11, 12, 13, 14, 15]);
+  nes.write(0x5101, 0); nes.write(0x5127, 2);
+  assert.deepStrictEqual(showing(nes).pictures, [16, 17, 18, 19, 20, 21, 22, 23]);
+});
+
+check("board 5 has a table of its own and a table that is all one tile", () => {
+  const nes = freshMachine();
+  nes.insertCartridge(numberedCartridge(5, 64, 256));
+  const tableByte = address => { nes.write(0x2006, address >> 8); nes.write(0x2006, address & 0xFF); nes.read(0x2007); return nes.read(0x2007); };
+  nes.write(0x5105, 0xE4);                                          // the four positions show tables 0, 1, the board's own, the filled one
+  nes.write(0x5106, 0x42); nes.write(0x5107, 2);
+  assert.strictEqual(tableByte(0x2C00), 0x42, "the filled table's tile");
+  assert.strictEqual(tableByte(0x2FC0), 0xAA, "the filled table's colour");
+  nes.write(0x5C05, 0x99);
+  assert.strictEqual(tableByte(0x2805), 0x99, "the board's memory as a table");
+  assert.strictEqual(nes.read(0x5C05), 0, "which the processor cannot read back in this style");
+  nes.write(0x5104, 2);
+  assert.strictEqual(nes.read(0x5C05), 0x99, "and can in this one");
+});
+
+check("board 5 counts lines by watching, and lets every tile choose its own colours", () => {
+  const nes = freshMachine();
+  demoOnBoard5(nes);
+  nes.write(0x5203, 100); nes.write(0x5204, 0x80);
+  while (!nes.getBoard().wantsInterrupt) { nes.step(); nes.runPictureChip(); }
+  assert.strictEqual(nes.beam.y, 100, "the interrupt should come at the start of line 100");
+  assert.ok(nes.beam.dot < 30);
+  assert.strictEqual(nes.read(0x5204), 0xC0, "interrupt waiting, and a picture being drawn");
+  assert.ok(!nes.getBoard().wantsInterrupt, "reading the news clears it");
+
+  const brick = nes.screen[100 * 256 + 100];
+  nes.write(0x5104, 1);
+  for (let tile = 0; tile < 960; tile++) nes.write(0x5C00 + tile, tile % 32 < 16 ? 0x00 : 0x41);
+  nes.runFrame(); nes.runFrame();
+  assert.strictEqual(nes.screen[100 * 256 + 100], brick, "the left half keeps sheet 0 and palette 0");
+  assert.strictEqual(nes.screen[100 * 256 + 200], nes.tints[0][0x0F], "the right half takes its tiles from an empty sheet");
+});
+```
+
+Three more, for the chapters that have no cartridge of their own to be judged by.
+
+```js test
+check("the light gun sees a bright spot just after the beam has drawn it", () => {
+  const nes = freshMachine();
+  nes.insertCartridge(nes.demoCartridge());
+  for (let frame = 0; frame < 5; frame++) nes.runFrame();
+  assert.strictEqual(nes.read(0x4017) & 0x18, 0, "no gun, no gun bits");
+  nes.memory[2] = nes.memory[3] = 0;                                // hold the ball still
+  nes.runFrame(); nes.runFrame();
+
+  const brightest = nes.screen.findIndex(colour => channels(colour).every(level => level > 220));
+  assert.ok(brightest >= 0, "the ball should have a white highlight");
+  Object.assign(nes.gun, { pluggedIn: true, x: brightest % 256, y: brightest >> 8, trigger: true });
+  while (nes.beam.y !== nes.gun.y + 2) { nes.step(); nes.runPictureChip(); }
+  assert.strictEqual(nes.read(0x4017) & 0x18, 0x10, "trigger pulled, light seen");
+  while (nes.beam.y !== nes.gun.y + 40) { nes.step(); nes.runPictureChip(); }
+  assert.strictEqual(nes.read(0x4017) & 0x18, 0x18, "the glow has faded");
+
+  Object.assign(nes.gun, { x: 100, y: 100, trigger: false });       // a brick: not bright enough
+  while (nes.beam.y !== 102) { nes.step(); nes.runPictureChip(); }
+  assert.strictEqual(nes.read(0x4017) & 0x18, 0x08);
+});
+
+check("a frozen moment thaws into the same future", () => {
+  const nes = freshMachine();
+  const file = nes.demoCartridge();
+  file[6] = 0x40;                                                   // the same game, on board 4
+  nes.insertCartridge(file);
+  for (let frame = 0; frame < 30; frame++) nes.runFrame();
+  nes.write(0xC000, 37); nes.write(0xC001, 0); nes.write(0xE001, 0);     // give the board something private to remember
+  const fingerprint = () => {
+    let print = 0;
+    for (const colour of nes.screen) print = (Math.imul(print, 31) + colour) >>> 0;
+    return [print, nes.cpu.clock, nes.cpu.pc, nes.memory[0], nes.memory[1], JSON.stringify(nes.getBoard().freeze())].join();
+  };
+
+  const moment = nes.freeze();
+  for (let frame = 0; frame < 90; frame++) nes.runFrame();
+  const future = fingerprint();
+  nes.hold("left", true);
+  for (let frame = 0; frame < 20; frame++) nes.runFrame();
+  nes.hold("left", false);
+  assert.notStrictEqual(fingerprint(), future);
+
+  nes.thaw(moment);
+  for (let frame = 0; frame < 90; frame++) nes.runFrame();
+  assert.strictEqual(fingerprint(), future);
+});
+```
+
+### What the community's cartridges say
+
+The oldest and bluntest check is `nestest`. It comes with a log made on real hardware: the program counter, every register, the flags and the cycle count, written down before each of 8,991 instructions. We run the same program and compare line by line. The first 5,003 lines use only official instructions; the rest work through the unofficial ones.
+
+The log also spells each instruction out in assembly language, so it checks the disassembler from "Looking inside" for free. The log marks unofficial instructions with a star and calls one of them by a different name, and after the instruction it adds the value it found in memory, which we do not print. The test trims those off.
+
+```js test
+const missing = name => !rom(name) && "run `npm run roms`";
+wanted.push("other/nestest.nes", "other/nestest.log");
+
+check("nestest: registers, flags, cycle count and disassembly match a real console", { skip: missing("other/nestest.nes") }, () => {
+  const nes = freshMachine();
+  const log = fs.readFileSync(path.join(romDir, "other/nestest.log"), "utf8").split("\n").filter(Boolean);
+  assert.strictEqual(log.length, 8991);
+  nes.insertCartridge(rom("other/nestest.nes"));
+  nes.cpu.pc = 0xC000;                                             // the cartridge's no-picture entry point
+  let cycles = 7;
+
+  const hex = (value, width) => value.toString(16).toUpperCase().padStart(width, "0");
+  for (let n = 0; n < log.length; n++) {
+    const { cpu } = nes;
+    const flags = (cpu.negative ? 0x80 : 0) | (cpu.overflow ? 0x40 : 0) | 0x20 | (cpu.decimal ? 8 : 0)
+                | (cpu.interruptsOff ? 4 : 0) | (cpu.zero ? 2 : 0) | (cpu.carry ? 1 : 0);
+    const ours = `${hex(cpu.pc, 4)} A:${hex(cpu.a, 2)} X:${hex(cpu.x, 2)} Y:${hex(cpu.y, 2)} P:${hex(flags, 2)} SP:${hex(cpu.sp, 2)} CYC:${cycles}`;
+    const theirs = log[n].slice(0, 4) + " " + log[n].slice(48, 73) + " " + log[n].slice(log[n].indexOf("CYC:"));
+    assert.strictEqual(ours, theirs, "first difference at log line " + (n + 1));
+
+    const written = log[n].slice(15, 48).replace("*", " ").replace("ISB", "ISC").split(/ [=@] /)[0].trim();
+    assert.strictEqual(nes.describe(cpu.pc).text, written, "disassembly at log line " + (n + 1));
+    cycles += nes.step();
+  }
+});
+```
+
+The other cartridges are mostly by Shay Green, who signs himself blargg, and they report in one of three ways depending on their age.
+
+- The newest write into save memory. `$6000` holds `$80` while the test runs and a result code after, where 0 is a pass, and there is text from `$6004`. A code of `$81` means *press the reset button now*.
+- The 2005 sprite cartridges print `PASSED` or `FAILED` on the screen.
+- The 2005 picture and sound cartridges leave a code in ordinary memory at `$F0`, where 1 is a pass.
+
+```js test
+function runBlargg(nes, maxFrames) {
+  let started = false, resetAt = -1;
+  for (let frame = 0; frame < maxFrames; frame++) {
+    nes.runFrame();
+    const signed = nes.read(0x6001) === 0xDE && nes.read(0x6002) === 0xB0 && nes.read(0x6003) === 0x61;
+    const status = nes.read(0x6000);
+    if (signed && status === 0x80) { started = true; resetAt = -1; }
+    if (signed && status === 0x81 && resetAt < 0) resetAt = frame + 10;        // a finger takes a moment to arrive
+    if (frame === resetAt) nes.pressReset();
+    if (started && signed && status < 0x80) {
+      let text = "";
+      for (let at = 0x6004; nes.read(at) !== 0 && at < 0x7000; at++) text += String.fromCharCode(nes.read(at));
+      return { passed: status === 0, text: text.trim() };
+    }
+  }
+  return { passed: false, text: "did not finish in " + maxFrames + " frames" };
+}
+
+function runOnScreen(nes) {
+  for (let frame = 0; frame < 600; frame++) nes.runFrame();
+  const text = String.fromCharCode(...nes.ppu.tables.subarray(0, 960)).replace(/[^ -~]+/g, " ").replace(/ +/g, " ").trim();
+  return { passed: /PASSED/i.test(text), text };
+}
+
+function runCode(nes) {
+  for (let frame = 0; frame < 600; frame++) nes.runFrame();
+  return { passed: nes.memory[0xF0] === 1, text: "result code " + nes.memory[0xF0] };
+}
+
+function judge(name, run, region, maxFrames) {
+  const nes = freshMachine();
+  nes.insertCartridge(rom(name));
+  nes.chooseRegion(region);
+  return run(nes, maxFrames);
+}
+```
+
+Each claim is one line. `passes` says a cartridge must pass. `knownToFail` is for the cartridges this book admits to failing: the test pins down *that* they fail and says why. The day a new chapter fixes one, the test goes red, and that is the reminder to move the line and update the prose.
+
+```js test
+function passes(folder, names, claim, run = runBlargg, region = "america") {
+  for (const name of names.map(name => folder + "/" + name + ".nes")) {
+    wanted.push(name);
+    check(claim + " [" + name + "]", { skip: missing(name) }, () => {
+      const { passed, text } = judge(name, run, region, 6000);
+      assert.ok(passed, text);
+    });
+  }
+}
+
+function knownToFail(folder, names, why, run = runBlargg, region = "america") {
+  for (const name of names.map(name => folder + "/" + name + ".nes")) {
+    wanted.push(name);
+    check("known gap: " + why + " [" + name + "]", { skip: missing(name) }, () => {
+      const { passed } = judge(name, run, region, 1500);
+      assert.ok(!passed, name + " passes now: move it to `passes` and update the book");
+    });
+  }
+}
+```
+
+**The processor.** Every instruction, official or not, gives the right answer and takes the right number of cycles, branches included. Interrupts arrive on the cycle "The last cycle of an instruction" says they do.
+
+```js test
+passes("instr_test-v5", ["official_only", "all_instrs"], "every instruction behaves");
+passes("instr_timing", ["instr_timing"], "every instruction costs the right number of cycles");
+passes("branch_timing_tests", ["1.Branch_Basics", "2.Backward_Branch", "3.Forward_Branch"], "branches cost the right number of cycles", runOnScreen);
+passes("cpu_interrupts_v2/rom_singles", ["1-cli_latency", "2-nmi_and_brk", "3-nmi_and_irq", "4-irq_and_dma", "5-branch_delays_irq"],
+       "interrupts are noticed one cycle before an instruction ends");
+passes("cpu_dummy_writes", ["cpu_dummy_writes_oam"], "a modify instruction writes twice");
+knownToFail("cpu_dummy_reads", ["cpu_dummy_reads"], "the processor's wasted reads are not made", runCode);
+```
+
+**The reset button.** Pressing it leaves the registers and memory as they were, moves the stack pointer down three, silences the sound chip and restarts its metronome with the setting it had.
+
+```js test
+passes("cpu_reset", ["registers", "ram_after_reset"], "the reset button leaves the processor's registers and memory alone");
+passes("apu_reset", ["4015_cleared", "4017_timing", "4017_written", "irq_flag_cleared", "len_ctrs_enabled", "works_immediately"],
+       "the reset button restarts the sound chip");
+```
+
+**The picture chip.** Sprite zero is hit on the right dot. The eight-sprite search behaves like the chip's, bug included. The vertical blank begins and ends on the right dot, a read that races it is settled the way a console settles it, and every other frame is one dot short.
+
+```js test
+passes("sprite_hit_tests_2005.10.05", ["01.basics", "02.alignment", "03.corners", "04.flip", "05.left_clip", "06.right_edge", "07.screen_bottom",
+       "08.double_height", "09.timing_basics", "10.timing_order", "11.edge_timing"], "sprite zero", runOnScreen);
+passes("sprite_overflow_tests", ["1.Basics", "2.Details", "3.Timing", "4.Obscure", "5.Emulator"], "the search for eight sprites", runOnScreen);
+passes("blargg_ppu_tests_2005.09.15b", ["palette_ram", "sprite_ram", "vram_access", "vbl_clear_time"], "picture memory through the mailboxes", runCode);
+passes("oam_read", ["oam_read"], "the sprite list can be read back");
+passes("ppu_vbl_nmi/rom_singles", ["01-vbl_basics", "02-vbl_set_time", "03-vbl_clear_time", "04-nmi_control", "05-nmi_timing", "06-suppression",
+       "07-nmi_on_timing", "08-nmi_off_timing", "09-even_odd_frames", "10-even_odd_timing"], "the vertical blank and its interrupt");
+knownToFail("ppu_open_bus", ["ppu_open_bus"], "a mailbox that has nothing to say should echo the last byte it carried");
+```
+
+**The sound chip.** Note lengths, the metronome and its interrupt to the cycle, the fifth voice and its speeds, on both consoles. Two cartridges for each console are known gaps. They write to a voice on the very cycle the metronome ticks, where the chip ticks first and then takes the write, and we do it the other way round.
+
+```js test
+const soundTests = ["01.len_ctr", "02.len_table", "03.irq_flag", "04.clock_jitter", "05.len_timing_mode0", "06.len_timing_mode1",
+                    "07.irq_flag_timing", "08.irq_timing"];
+const sameCycle = "a write on the cycle the metronome ticks is taken before the tick, not after";
+
+passes("apu_test/rom_singles", ["1-len_ctr", "2-len_table", "3-irq_flag", "4-jitter", "5-len_timing", "6-irq_flag_timing", "7-dmc_basics", "8-dmc_rates"],
+       "the sound chip");
+passes("blargg_apu_2005.07.30", [...soundTests, "09.reset_timing"], "the sound chip, to the cycle", runCode);
+passes("pal_apu_tests", soundTests, "the European sound chip, to the cycle", runOnScreen, "europe");
+knownToFail("blargg_apu_2005.07.30", ["10.len_halt_timing", "11.len_reload_timing"], sameCycle, runCode);
+knownToFail("pal_apu_tests", ["10.len_halt_timing", "11.len_reload_timing"], sameCycle, runOnScreen, "europe");
+knownToFail("sprdma_and_dmc_dma", ["sprdma_and_dmc_dma"], "the fifth voice always steals four cycles, where the chip steals between two and four");
+```
+
+**The controller.**
+
+```js test
+passes("read_joy3", ["thorough_test"], "eight buttons arrive in order through one wire", runOnScreen);
+```
+
+**Board 4.** Its counter is ticked by the address wire, by the picture chip and by hand, and the interrupt lands on the right dot. One cartridge is listed as a gap on purpose. There were two versions of this board's chip and they disagree about one case. We build the common one, which that cartridge calls wrong.
+
+```js test
+passes("mmc3_test_2/rom_singles", ["1-clocking", "2-details", "3-A12_clocking", "4-scanline_timing", "5-MMC3"], "board 4's counter");
+knownToFail("mmc3_test_2/rom_singles", ["6-MMC3_alt"], "this cartridge wants the other version of the chip");
+```
+
+### Fetching the cartridges
+
+The community's cartridges are not ours to hand out, so they are not in the repository. Running this file with `--fetch` downloads every one the tests named, from a collection kept on GitHub, into a folder that git ignores. Without them, the tests above are skipped, not failed.
+
+```js test
+const source = "https://raw.githubusercontent.com/christopherpow/nes-test-roms/master/";
+
+async function fetchCartridges() {
+  let failed = 0;
+  for (const name of wanted) {
+    const target = path.join(romDir, name);
+    if (fs.existsSync(target)) continue;
+    const response = await fetch(source + name);
+    if (!response.ok) { console.error("could not fetch " + name + ": " + response.status); failed++; continue; }
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, Buffer.from(await response.arrayBuffer()));
+    console.log("fetched " + name);
+  }
+  process.exit(failed ? 1 : 0);
+}
+
+if (fetching) fetchCartridges();
+```
+
+What these tests cannot say is that a game *looks* right. A cartridge that prints PASSED has checked one behaviour from the inside. Whether the sky in a particular game is the right blue, or a boss flickers the way it did in 1989, takes a person and a console.
 
 ## What this book leaves out
 

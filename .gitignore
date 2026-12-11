@@ -1,6 +1,7 @@
 index.html
 nes.js
+nes.test.js
 site/
-test/roms/
+roms/
 node_modules/
 *.nes
